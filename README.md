@@ -17,7 +17,8 @@ through a flow) stay where they are.
 - **Rewrite it.** Double-click any words on a screen to edit them in place. The change
   goes where the words are written: in the JSX, in a strings file, or where a component
   was given them as a prop.
-- **Drag it.** Move the selection among its neighbours to reorder it in the code.
+- **Move it.** Drag the selection among its neighbours, or nudge it with the arrow keys,
+  and the code's order or margins follow.
 - **Review before it lands.** Every edit previews on the screens at once and waits in
   the Changes list as a small diff. Apply them together, or discard any.
 - **Interact.** Switch modes to use the app in place.
@@ -74,6 +75,9 @@ You need Node 18 or later, and your app's dev server running.
 | ⇧ 1 | Fit every screen |
 | ⌥-click | Select the parent of the selection |
 | Drag the selection | Move it before or after a neighbour |
+| ← ↑ → ↓ | Nudge the selection 1px (its margin in the code) |
+| ⇧ + arrow | Nudge it 10px |
+| ⌥ + arrow | Swap it with the neighbour before or after it |
 | Esc, or click the background | Clear the selection |
 
 ### Editing
@@ -106,6 +110,15 @@ that screen (`<TextLink label={t('allMountains')} />`) and edits it there.
 - A string from a strings file changes everywhere it's used, and the preview shows that.
 - Placeholders like `{amount}` must stay in the text: the app fills them in.
 - Words that come from data, like a mountain's name, say so and can't be edited here.
+
+### Moving with the keyboard
+
+The arrow keys nudge the selection like in a design tool: 1px, or 10px with ⇧. In a
+layout that stacks and flows, a nudge is margin, so ↑ and ↓ change `marginTop` and ← and
+→ change `marginLeft`, written where **Edits go to** points. Presses close together become
+one change, and nudging back to where the code has it drops the change.
+
+⌥ + arrow swaps the selection with its neighbour, in the order you see on the screen.
 
 Reordering works between elements written side by side in the same file. Something from
 a list (`.map`), a condition, or another component can't swap with its neighbour there,
@@ -253,7 +266,7 @@ development only. Paths are relative to the project folder. That's all the core 
 
 ## Coming next
 
-- Dragging into another container, and nudging spacing by dragging
+- Dragging into another container
 - Isolated storage per screen, so states that need different saved data sit side by side
 - Adapters beyond React
 

@@ -27,7 +27,11 @@ export async function propose(root, edit, config) {
   const made = await plan(root, edit, config);
   const after = applyPatches(made.ctx.code, [...made.patches, ...made.importPatches]);
   parseCode(after, made.ctx.abs);
-  return { file: made.file, summary: describe(edit, made), diff: diff(made.ctx.code, after), note: made.note, key: made.key, text: made.text };
+  return {
+    file: made.file, summary: describe(edit, made), diff: diff(made.ctx.code, after), note: made.note, key: made.key, text: made.text,
+    // Back where the code already has it: nothing to change
+    unchanged: after === made.ctx.code,
+  };
 }
 
 // Applies edits in the order given. Each is planned against the code as it stands, so

@@ -173,7 +173,11 @@
       let last = null;
       for (const { target, position } of spots) {
         if (target === source) continue;
-        try { return await propose({ kind: 'move', source, target, position }, meta, { quiet: true }); }
+        try {
+          const change = await propose({ kind: 'move', source, target, position }, meta, { quiet: true });
+          if (!change) toast('Back to how it is in the code');
+          return change;
+        }
         catch (err) { last = err; }
       }
       if (last) toast(last.message, 4200);
@@ -261,6 +265,13 @@
   setMode(mode);
 
   function onKey(key, e) {
+    if (key.startsWith('Arrow') && selection && mode === 'select' && config.canEdit) {
+      const step = e.shiftKey ? 10 : 1;
+      const forward = key === 'ArrowDown' || key === 'ArrowRight';
+      if (e.altKey) moveByKey(forward);
+      else nudgeBy(key === 'ArrowLeft' ? -step : key === 'ArrowRight' ? step : 0, key === 'ArrowUp' ? -step : key === 'ArrowDown' ? step : 0);
+      return true;
+    }
     if (e.metaKey || e.ctrlKey) {
       if (key === '=' || key === '+') { zoomCenter(1.25); return true; }
       if (key === '-') { zoomCenter(0.8); return true; }
@@ -297,6 +308,7 @@
   };
 
   function select(info) {
+    if (nudge && (!info || info.source !== nudge.s.source)) flushNudge();
     selection = info;
     if (info && tab !== 'inspect') setTab('inspect');
     for (const item of screens.values()) {
@@ -422,6 +434,14 @@
   async function propose(edit, meta, { quiet = false } = {}) {
     try {
       const change = await call('POST', '/__dic/api/queue', { edit, meta });
+      if (change.unchanged) {
+        // Back to what the code says: whatever was queued for it goes
+        if (change.removed) unpreviewAll(change.removed);
+        queue = queue.filter(c => c.key !== change.key);
+        renderQueue();
+        if (!quiet) toast('Back to how it is in the code');
+        return null;
+      }
       const replaced = queue.find(c => c.key === change.key);
       if (replaced) unpreviewAll(replaced.id);
       queue = [...queue.filter(c => c.key !== change.key), change];
@@ -434,6 +454,74 @@
       toast(err.message, 4200);
       return null;
     }
+  }
+
+  // ── Arrow keys: nudge the selection, or swap it with a neighbour ─────────
+  // A nudge is margin in the code: up and down change marginTop, left and right
+  // marginLeft. Presses close together become one change.
+  const NUDGE = 'nudge';
+  let nudge = null;
+  function startValue(s, info, target, prop) {
+    const pending = queue.find(c => c.edit.kind === 'style' && c.edit.source === s.source && c.edit.prop === prop && (c.edit.target || 'inline') === target);
+    if (pending) { const v = valueOf(pending.edit.value); if (typeof v === 'number') return v; }
+    const layer = info.layers.find(l => l.ref === target || (target === 'inline' && l.kind === 'inline'));
+    const code = layer?.props?.[prop];
+    if (code != null) {
+      if (Number.isFinite(Number(code))) return Number(code);
+      const t = tokenValue(code);
+      if (typeof t === 'number') return t;
+    }
+    const live = parseFloat(s.styles[prop]);
+    return Number.isFinite(live) ? live : 0;
+  }
+  async function nudgeBy(dx, dy) {
+    const s = selection;
+    let info;
+    try { info = await inspectFor(s); } catch (err) { toast(err.message, 3600); return; }
+    if (selection !== s) return;
+    const target = info.target;
+    if (!nudge || nudge.s.source !== s.source || nudge.target !== target) {
+      await flushNudge();
+      nudge = { s, target, changed: new Set(), values: {
+        marginTop: startValue(s, info, target, 'marginTop'),
+        marginLeft: startValue(s, info, target, 'marginLeft'),
+      } };
+    }
+    if (dy) { nudge.values.marginTop += dy; nudge.changed.add('marginTop'); }
+    if (dx) { nudge.values.marginLeft += dx; nudge.changed.add('marginLeft'); }
+    const css = {};
+    for (const prop of nudge.changed) css[prop] = `${nudge.values[prop]}px`;
+    for (const item of screens.values()) clientOf(item)?.previewStyle(NUDGE, s.source, css);
+    const where = target === 'inline' ? 'this element' : target;
+    toast(`${where} · ${[...nudge.changed].map(p => `${p} ${nudge.values[p]}`).join(' · ')}`, 1200);
+    clearTimeout(nudge.timer);
+    nudge.timer = setTimeout(flushNudge, 700);
+  }
+  async function flushNudge() {
+    const n = nudge;
+    if (!n) return;
+    nudge = null;
+    clearTimeout(n.timer);
+    const made = [];
+    for (const prop of n.changed) {
+      try {
+        made.push(await propose({ kind: 'style', source: n.s.source, target: n.target, prop, value: { number: n.values[prop] } },
+          { screen: screenName(screens.get(n.s.frameId)) }, { quiet: true }));
+      } catch (err) { toast(err.message, 4200); }
+    }
+    // Hand over from the nudge's preview to the queued changes' own, in one go
+    unpreviewAll(NUDGE);
+    made.filter(Boolean).forEach(previewAll);
+    const added = made.filter(Boolean);
+    toast(added.length ? `Added to changes: ${added.map(c => c.summary).join(', ')}` : 'Back to how it is in the code');
+    render();
+  }
+  async function moveByKey(forward) {
+    const s = selection;
+    await flushNudge();
+    const spots = clientOf(screens.get(s.frameId))?.moveSpots(forward);
+    if (!spots) { toast(forward ? 'Already last among its neighbours' : 'Already first among its neighbours', 1600); return; }
+    window.__dic.move({ frameId: s.frameId, source: s.source, spots });
   }
 
   // Parses what was typed: a number, a colour, or a token's name

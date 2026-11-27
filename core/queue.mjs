@@ -34,6 +34,12 @@ export async function createQueue({ root, adapter, config }) {
     async propose(edit, meta = {}) {
       const checked = await adapter.propose(root, edit, config);
       const key = checked.key ?? keyOf(edit);
+      if (checked.unchanged) {
+        const gone = items.find(i => i.key === key);
+        items = items.filter(i => i.key !== key);
+        await save();
+        return { unchanged: true, key, removed: gone?.id ?? null, summary: checked.summary };
+      }
       const item = { id: randomUUID(), edit, meta, ...checked, key, createdAt: Date.now() };
       const at = items.findIndex(i => i.key === key);
       if (at >= 0) items[at] = item; else items.push(item);

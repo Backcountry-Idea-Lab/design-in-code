@@ -325,6 +325,25 @@
     previewOrder,
     previewText,
     openTextEditor,
+    // Where the selection would go one step back or forward among its neighbours, as
+    // they look now: both ways of naming the spot, since the code may allow only one
+    moveSpots(forward) {
+      if (!selected || !selected.isConnected || !selected.parentElement) return null;
+      const parent = selected.parentElement;
+      const dir = getComputedStyle(parent).flexDirection;
+      const row = dir === 'row' || dir === 'row-reverse';
+      const kids = [...parent.children].filter(c => (c === selected || c.hasAttribute(ATTR)) && c.getBoundingClientRect().height > 0);
+      const at = c => { const r = c.getBoundingClientRect(); return row ? r.left : r.top; };
+      kids.sort((a, b) => at(a) - at(b));
+      const i = kids.indexOf(selected);
+      const src = c => c.getAttribute(ATTR);
+      if (forward) {
+        if (!kids[i + 1]) return null;
+        return [{ target: src(kids[i + 1]), position: 'after' }, ...(kids[i + 2] ? [{ target: src(kids[i + 2]), position: 'before' }] : [])];
+      }
+      if (!kids[i - 1]) return null;
+      return [{ target: src(kids[i - 1]), position: 'before' }, ...(kids[i - 2] ? [{ target: src(kids[i - 2]), position: 'after' }] : [])];
+    },
     unpreview,
     // Describes the selection again, after a preview changed how it looks
     refresh() { return selected && selected.isConnected ? describe(selected) : null; },

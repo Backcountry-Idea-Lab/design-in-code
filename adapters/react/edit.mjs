@@ -297,6 +297,11 @@ function planMove(ctx, opening, edit) {
     throw new Error("these aren't side by side in the code (one is in a list, a condition or another component), so they can't swap places here");
   }
   if (a === b) throw new Error('that is the same element');
+  // Already there: right after B and asked for after, or right before B and asked for before
+  const between = (x, y) => /^\s*$/.test(code.slice(x.end, y.start)) && x.end <= y.start;
+  if ((edit.position === 'after' && between(b, a)) || (edit.position === 'before' && between(a, b))) {
+    return { patches: [], needs: [], where: 'order', moved: describeMove(opening, other) };
+  }
   if (onOwnLines(code, a) && onOwnLines(code, b)) {
     const from = lineStart(code, a.start), to = Math.min(code.length, lineEnd(code, a.end) + 1);
     const shift = indentAt(code, b.start).length - indentAt(code, a.start).length;
