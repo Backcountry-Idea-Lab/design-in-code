@@ -45,6 +45,27 @@ Design in code has a **core** that works for any project that runs in a browser,
 A project with no adapter still gets the live canvas, its flows and its states;
 selecting an element just can't name its source line or edit it yet.
 
+## Install the button
+
+Design in code is also a Claude Code plugin. Installed, it puts a **Design canvas**
+button above the message box in any project that has a `design-in-code.config.json`:
+press it to start the app and the canvas and open the canvas in Chrome (or your default
+browser, without Chrome). In a
+React app that isn't set up yet, the button reads **Set up design canvas** and asks Claude
+to write the config with you. Elsewhere it shows nothing.
+
+At the prompt of a Claude Code session:
+
+```
+/plugin install design-in-code --marketplace Backcountry-Idea-Lab/design-in-code
+```
+
+Answer `y` to add the marketplace, then pick where to install it (for you, in every
+project, is the usual choice). The first press installs the canvas's one dependency
+inside the plugin's folder with npm.
+
+Servers the button starts stop when the session ends.
+
 ## Quick start
 
 You need Node 18 or later, and your app's dev server running.
@@ -159,6 +180,7 @@ of this, its entry in Changes says so.
 | --- | --- |
 | `name` | The project's name, shown in the canvas |
 | `url` | Where your app's dev server runs |
+| `start` | The command that runs it, from the project's folder; the button runs it when nothing answers at `url` |
 | `adapter` | Which adapter maps and edits code (default `"react"`); `false` for none |
 | `tokens` | Where your design tokens are, to snap edits to (see below) |
 | `strings` | Where your app's words are kept, if it has a strings file (see below) |
