@@ -56,14 +56,28 @@ the canvas and, if it isn't running, the app, and open the canvas in Chrome (or 
 default browser, without Chrome). Nothing needs setting up first. Elsewhere it shows
 nothing.
 
-At the prompt of a Claude Code session:
+In Claude Code in a terminal, at its prompt:
 
 ```
 /plugin install design-in-code --marketplace Backcountry-Idea-Lab/design-in-code
 ```
 
 Answer `y` to add the marketplace, then pick where to install it (for you, in every
-project, is the usual choice). The first press installs the canvas's one dependency
+project, is the usual choice).
+
+In the Claude desktop app, `/plugin` opens plugin settings instead. Ask Claude in a Code
+session to install it for you, or run these in a terminal (`claude` being the Claude Code
+command):
+
+```bash
+claude plugin marketplace add Backcountry-Idea-Lab/design-in-code
+```
+
+```bash
+claude plugin install design-in-code@design-in-code --scope user
+```
+
+The button appears in sessions started after that. The first press installs the canvas's one dependency
 inside the plugin's folder with npm.
 
 Servers the button starts stop when the session ends.
