@@ -1,6 +1,6 @@
 {
   "name": "design-in-code",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "A button above the message box that opens a live design canvas of your app's screens, mapped back to the code that makes them",
   "license": "MIT",
   "types": "./types/index.d.ts"

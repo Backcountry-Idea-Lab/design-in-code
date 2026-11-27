@@ -1,10 +1,10 @@
 // The design-in-code plugin: a button above the message box that opens the design
 // canvas for the project this session is in.
 //
-// In a project with a design-in-code.config.json it starts the app's dev server (from
-// the config's "start") and the canvas, then opens the canvas in Chrome (or the
-// default browser). In an app that isn't set up yet, it asks Claude to set it up.
-// Anywhere else it shows nothing.
+// In a React app it starts the canvas, then the app's dev server if it isn't running
+// (the canvas works out how, or a design-in-code.config.json says), then opens the
+// canvas in Chrome (or the default browser). The config is optional. Anywhere that
+// isn't a React app it shows nothing.
 
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
@@ -77,7 +77,9 @@ async function look($: EngineInterface): Promise<void> {
     }
     const app = await shell($,
       `find . -maxdepth 4 -name package.json ${skip} 2>/dev/null | head -40 | xargs grep -l -E '"(react|react-native|next|expo|vite)"[[:space:]]*:' 2>/dev/null | head -1`, cwd)
-    await update($, canvas, (c): Canvas => ({ ...c, kind: app.stdout.trim() ? 'app' : 'none', project: null }))
+    const pkg = app.stdout.trim()
+    const project = pkg ? `${cwd}/${pkg.replace(/^\.\//, '').replace(/\/?package\.json$/, '')}`.replace(/\/$/, '') : null
+    await update($, canvas, (c): Canvas => ({ ...c, kind: project ? 'app' : 'none', project }))
   } catch {
     // Nothing found is the same as nothing there
   } finally {
@@ -165,37 +167,23 @@ async function openCanvas($: EngineInterface): Promise<void> {
   if (now.status === 'working' || !now.project) return
   const project = now.project
   try {
-    await say($, 'Checking the app…')
-    const config = JSON.parse(await $.fs.read(`${project}/${CONFIG}`)) as { url?: string; start?: string; name?: string }
-    if (config.url && !(await answers($, config.url))) {
-      if (config.start) {
-        await say($, 'Starting the app…')
-        keepRunning($, config.start, project)
-        if (!(await waitFor($, config.url, 120))) {
-          await say($, `The app didn't start at ${config.url}; opening the canvas anyway`)
-        }
-      }
-    }
+    // The canvas first: it reads the project, config or not, and says how to run the app
     await say($, 'Starting the canvas…')
     const port = await canvasPort($, project)
+    const told = await $.process.run(['curl', '-s', '-m', '3', `http://127.0.0.1:${port}/__dic/config`], { timeoutMs: 6000 })
+    const config = JSON.parse(told.stdout) as { url?: string; start?: string }
+    if (config.url && !(await answers($, config.url)) && config.start) {
+      await say($, 'Starting the app…')
+      keepRunning($, config.start, project)
+      if (!(await waitFor($, config.url, 120))) {
+        await say($, `The app didn't start at ${config.url}; opening the canvas anyway`)
+      }
+    }
     await openInBrowser($, `http://localhost:${port}/__dic/`)
     await say($, null, 'idle')
   } catch (err) {
     await say($, `Couldn't open the canvas: ${err instanceof Error ? err.message : String(err)}`, 'idle')
   }
-}
-
-async function setUp($: EngineInterface): Promise<void> {
-  const root = $.plugin.root
-  await $.prompt.submit({
-    text: [
-      'Set up design-in-code for this project, so its screens show on the design canvas.',
-      `The tool is at ${root}; read ${root}/README.md first.`,
-      `Write a ${CONFIG} in the app's folder with its screens, their key states and its user flows,`,
-      'add the adapter for this kind of code in development only, and give the config a "start" with the command that runs the app\'s web dev server.',
-      'Ask me about anything you would otherwise guess, like which states matter.',
-    ].join(' '),
-  })
 }
 
 export const register: Register = on => {
@@ -219,14 +207,13 @@ export const register: Register = on => {
     const c = await read($, canvas)
     if (c.kind === 'none' || e.props.hasSurvey) return next(e)
     const { Box, Button, Text } = $.ui.resolve(e)
-    const isSetUp = c.kind === 'configured'
     return (
       <Box flexDirection="row" justifyContent="flex-end" alignItems="center" gap="sm">
         {c.message ? <Text dimColor>{c.message}</Text> : null}
         <Button
           key="design-canvas"
-          label={c.status === 'working' ? 'Opening…' : isSetUp ? 'Design canvas' : 'Set up design canvas'}
-          onPress={() => (isSetUp ? openCanvas($) : setUp($))}
+          label={c.status === 'working' ? 'Opening…' : 'Design canvas'}
+          onPress={() => openCanvas($)}
         />
       </Box>
     )

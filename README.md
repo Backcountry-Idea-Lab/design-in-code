@@ -7,8 +7,10 @@ The screens aren't pictures. Each one is your app, running, so when you change t
 every screen updates within a second or two, and states (an open sheet, a step part-way
 through a flow) stay where they are.
 
-- **Every screen, every key state.** Your config lists the screens and how to step each
-  one into a state: tap this, type that.
+- **No setup.** In a React app, the canvas finds the screens itself and maps what you
+  select to your code with nothing added to the project.
+- **Every screen, every key state.** An optional config adds states, each stepped into
+  from a screen: tap this, type that.
 - **Laid out as flows.** First launch, the main journey, settings: each a row, in order.
 - **Select anything.** See the file and line that made it, everywhere else that line
   appears across your screens, what it sits inside, and its size, type and colours.
@@ -30,9 +32,10 @@ Design in code has a **core** that works for any project that runs in a browser,
 
 - The core runs a small local server. It shows the canvas, and serves your app's own dev
   server through the same address, so the canvas can reach inside every screen.
-- An adapter tags each element with where it came from, as a `data-dic` attribute:
-  `data-dic="src/app/index.tsx:63:11"`. The core reads only that attribute, so any
-  framework can be added by writing an adapter for it.
+- Each element is labelled with where it came from, as a `data-dic` attribute:
+  `data-dic="src/app/index.tsx:63:11"`. For React, the canvas reads this from React's
+  own development records and the dev server's source maps, so the project needs no
+  change. Another framework can be added by labelling its elements the same way.
 
 - An adapter can also edit code. The React adapter changes only the characters an edit
   needs (it never reformats a file), checks the result still parses, and refuses an edit
@@ -40,7 +43,7 @@ Design in code has a **core** that works for any project that runs in a browser,
 
 | Adapter | Covers | Status |
 | --- | --- | --- |
-| React | React Native / Expo (web preview), React for the web | Expo tested; React web expected to work, not yet tested |
+| React | React Native / Expo (web preview), React for the web; React 18 and 19 | Expo tested; React web expected to work, not yet tested |
 
 A project with no adapter still gets the live canvas, its flows and its states;
 selecting an element just can't name its source line or edit it yet.
@@ -48,11 +51,10 @@ selecting an element just can't name its source line or edit it yet.
 ## Install the button
 
 Design in code is also a Claude Code plugin. Installed, it puts a **Design canvas**
-button above the message box in any project that has a `design-in-code.config.json`:
-press it to start the app and the canvas and open the canvas in Chrome (or your default
-browser, without Chrome). In a
-React app that isn't set up yet, the button reads **Set up design canvas** and asks Claude
-to write the config with you. Elsewhere it shows nothing.
+button above the message box in any project with a React app in it: press it to start
+the canvas and, if it isn't running, the app, and open the canvas in Chrome (or your
+default browser, without Chrome). Nothing needs setting up first. Elsewhere it shows
+nothing.
 
 At the prompt of a Claude Code session:
 
@@ -71,15 +73,15 @@ Servers the button starts stop when the session ends.
 You need Node 18 or later, and your app's dev server running.
 
 1. In this folder, run `npm install` once.
-2. Add a `design-in-code.config.json` to your project (see [Config](#config)).
-3. Add the React adapter to your build, in development only (see [React](#react)).
-4. Start the canvas, pointing it at your project folder:
+2. Start the canvas, pointing it at your project folder:
 
    ```bash
    node path/to/design-in-code/bin/design-in-code.mjs path/to/your-project
    ```
 
-5. Open <http://localhost:4100/__dic/>.
+3. Open <http://localhost:4100/__dic/>.
+
+A config is optional; see [Config](#config) for what it adds.
 
 `--port` picks another port for the canvas.
 
@@ -151,6 +153,24 @@ follow the order. When an edit would look different on the web than on a phone b
 of this, its entry in Changes says so.
 
 ## Config
+
+Without a config, the canvas works out:
+
+- **The name** from `package.json`.
+- **How to run the app**: Expo on port 8081, Next.js on 3000, Vite on 5173, Create
+  React App on 3000, else the `dev` or `start` script. The button runs it when nothing
+  answers there.
+- **The screens** from file-based routes: Expo Router's `app/` (or `src/app/`), Next.js's
+  `app/**/page.tsx` or `pages/`. Routes that need a value (`[id]`) are left out. An app
+  that sets its routes up in code gets the screens its home screen links to, and theirs,
+  following links (`<a href>`) only: the canvas never presses buttons to explore, since
+  a button can do something real.
+- **The flows**: one row per top-level part of the address.
+
+A config adds what can't be worked out, or says otherwise: key states, your own flows,
+saved data a screen needs to show (to skip onboarding, say), design tokens and a strings
+file. Its keys win over what's found; a config that lists flows replaces the screens
+found.
 
 `design-in-code.config.json`, in your project's folder:
 
@@ -236,7 +256,12 @@ different stored values can't sit side by side yet.
 
 ## React
 
-The React adapter is a Babel plugin. Add it in development only, so release builds are
+Nothing to add: in development, React records where each element was made (React 19's
+element stacks, React 18's `_debugSource`), and the canvas maps those places to your files
+with the source maps your dev server already serves.
+
+A Babel plugin is included for builds that keep no such records. Its labels are used
+instead of React's when they're there. Add it in development only, so release builds are
 untouched.
 
 ### Expo / React Native
@@ -289,6 +314,7 @@ development only. Paths are relative to the project folder. That's all the core 
 ## Coming next
 
 - Dragging into another container
+- A way to add states and flows from the canvas itself
 - Isolated storage per screen, so states that need different saved data sit side by side
 - Adapters beyond React
 

@@ -32,6 +32,58 @@
     try { localStorage.setItem(key, typeof value === 'string' ? value : JSON.stringify(value)); } catch { /* ignore */ }
   }
 
+  // ── No routes to read: follow the app's links from its home screen ────────
+  const titleOf = name => name.replace(/[-_]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase()).trim() || 'Home';
+  async function findScreens() {
+    $('project').textContent = `${config.name || 'Project'} · finding screens…`;
+    const scout = document.createElement('iframe');
+    scout.setAttribute('aria-hidden', 'true');
+    scout.style.cssText = `position:absolute;left:-20000px;top:0;width:${device.width}px;height:${device.height}px;border:0;`;
+    document.body.appendChild(scout);
+    const seen = new Set(['/']);
+    const queue = ['/'];
+    const found = [];
+    while (queue.length && found.length < 30) {
+      const at = queue.shift();
+      found.push(at);
+      await new Promise(done => { scout.onload = done; scout.src = at; setTimeout(done, 15000); });
+      // Let the app draw: until its text stops changing
+      let last = '', same = 0;
+      for (let i = 0; i < 40 && same < 3; i++) {
+        await new Promise(r => setTimeout(r, 250));
+        const now = scout.contentDocument?.body?.innerText.length ?? 0;
+        same = now && now === last ? same + 1 : 0;
+        last = now;
+      }
+      for (const a of scout.contentDocument?.querySelectorAll('a[href]') ?? []) {
+        let u;
+        try { u = new URL(a.getAttribute('href'), location.origin + at); } catch { continue; }
+        if (u.origin !== location.origin || u.pathname.startsWith('/__dic')) continue;
+        const key = u.pathname + u.search;
+        if (!seen.has(key)) { seen.add(key); queue.push(key); }
+      }
+    }
+    scout.remove();
+    $('project').textContent = config.name || 'Design in code';
+    const groups = new Map();
+    for (const p of found) {
+      const parts = p.split('?')[0].split('/').filter(Boolean);
+      const key = parts.length > 1 ? parts[0] : '';
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(p);
+    }
+    return [...groups.keys()].sort((a, b) => (a === '' ? -1 : b === '' ? 1 : a.localeCompare(b))).map(key => ({
+      title: key ? titleOf(key) : 'Screens',
+      connected: false,
+      screens: groups.get(key).map(p => ({
+        id: p === '/' ? 'home' : p.replace(/^\//, '').replace(/[^\w-]+/g, '-'),
+        title: p === '/' ? 'Home' : titleOf(p.split('?')[0].split('/').filter(Boolean).pop() || 'Home'),
+        path: p,
+      })),
+    }));
+  }
+  if (config.crawl && !config.flows) config.flows = await findScreens();
+
   // ── Lay out the flows ─────────────────────────────────────────────────────
   const screens = new Map(); // id → { screen, flow, el, iframe, x, y }
   const flows = config.flows || [{ title: 'Screens', screens: config.screens || [] }];
@@ -112,7 +164,8 @@
   const load = item => {
     setStatus(item.screen.id, 'loading');
     item.iframe.src = 'about:blank';
-    requestAnimationFrame(() => { item.iframe.src = item.screen.path || '/'; });
+    // A timer, not a frame callback: a background tab draws no frames
+    setTimeout(() => { item.iframe.src = item.screen.path || '/'; }, 0);
   };
   const toLoad = [...screens.values()];
   const loadNext = () => {

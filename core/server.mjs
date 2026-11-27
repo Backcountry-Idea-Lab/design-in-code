@@ -13,6 +13,7 @@ import { extname, join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { createQueue } from './queue.mjs';
+import { createResolver } from './sourcemaps.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TYPES = {
@@ -76,12 +77,23 @@ export async function startServer({ config, root, port }) {
     }
   }
 
+  const resolve = createResolver({ root, target: config.url });
+
   const serveOwn = async (req, res) => {
     const path = new URL(req.url, 'http://x').pathname.replace(/^\/__dic\/?/, '');
     if (path === 'config') {
       res.writeHead(200, { 'content-type': TYPES['.json'], 'cache-control': 'no-store' });
       res.end(JSON.stringify({ ...config, root, canEdit: !!adapter }));
       return;
+    }
+    // Where elements were written, from the dev server's source maps: needs no adapter
+    if (path === 'api/resolve' && req.method === 'POST') {
+      try {
+        const { frames } = await readBody(req);
+        return json(res, 200, await resolve((frames || []).slice(0, 2000)));
+      } catch (err) {
+        return json(res, 422, { error: err.message });
+      }
     }
     if (path.startsWith('api/')) return api(req, res, path, { root, config, adapter, queue });
     const file = path === '' ? 'canvas/index.html' : path === 'client.js' ? 'client.js' : `canvas/${path}`;

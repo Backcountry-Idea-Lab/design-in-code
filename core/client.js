@@ -267,6 +267,87 @@
     dic.move({ frameId, source: selected.getAttribute(ATTR), spots });
   }, true);
 
+  // ── Labels from React's own records, for apps with no adapter's labels ────
+  // React keeps, in development, where each element was created. Those places are in
+  // the code the browser runs; the canvas's server maps them back to the project's
+  // files with the dev server's source maps. An element gets the place of the first
+  // React element above it that the project's own code created, so long as no other
+  // page element comes between: the outermost element a line of JSX makes.
+  const STACK = /\(?((?:https?:)?\/\/[^\s()]+?):(\d+):(\d+)\)?\s*$/;
+  const fiberOf = el => { const k = Object.keys(el).find(k => k.startsWith('__reactFiber$')); return k ? el[k] : null; };
+  const framesOf = fiber => {
+    const src = fiber._debugSource;
+    if (src && src.fileName) return [{ file: src.fileName, line: src.lineNumber, col: src.columnNumber || 1 }];
+    const stack = fiber._debugStack && fiber._debugStack.stack;
+    if (!stack) return [];
+    return stack.split('\n').slice(1).filter(l => !/react[-_]stack[-_](top|bottom)[-_]frame/.test(l)).slice(0, 4)
+      .map(l => { const m = l.match(STACK); return m ? { url: m[1], line: +m[2], col: +m[3] } : null; }).filter(Boolean);
+  };
+  const frameKey = f => (f.file ? `${f.file}:${f.line}:${f.col}` : `${f.url}:${f.line}:${f.col}`);
+  const places = new Map(); // frame key → { file, line, col, dependency } | null
+  // The chain of React elements that made el, up to the next page element: their frames
+  const chainOf = el => {
+    const chain = [];
+    let f = fiberOf(el);
+    for (let i = 0; f && i < 40; i++, f = f.return) {
+      if (i > 0 && f.stateNode && f.stateNode.nodeType === 1 && f.stateNode !== el) break;
+      if (f.tag === 3) break; // the root
+      chain.push(framesOf(f));
+    }
+    return chain;
+  };
+  let adapterTags = null;
+  let labelling = false, relabel = false;
+  async function tagFromReact() {
+    if (labelling) { relabel = true; return; }
+    if (adapterTags === null) adapterTags = !!document.querySelector(`[${ATTR}]:not([data-dic-auto])`);
+    if (adapterTags || !document.body) return;
+    labelling = true;
+    try {
+      const els = [...document.body.querySelectorAll('*')].filter(el => !el.hasAttribute('data-dic-seen') && !el.closest('[data-dic-layer]'));
+      if (!els.length) return;
+      const chains = new Map();
+      const wanted = new Map();
+      for (const el of els) {
+        const chain = chainOf(el);
+        chains.set(el, chain);
+        for (const frames of chain) for (const f of frames) { const k = frameKey(f); if (!places.has(k)) wanted.set(k, f); }
+      }
+      const keys = [...wanted.keys()];
+      for (let i = 0; i < keys.length; i += 1000) {
+        const part = keys.slice(i, i + 1000);
+        const res = await fetch('/__dic/api/resolve', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ frames: part.map(k => wanted.get(k)) }) });
+        const found = res.ok ? await res.json() : [];
+        part.forEach((k, j) => places.set(k, found[j] || null));
+      }
+      // Parents first, so a line of JSX labels only the outermost element it makes
+      for (const el of els) {
+        el.setAttribute('data-dic-seen', '');
+        let where = null;
+        for (const frames of chains.get(el)) {
+          const own = frames.map(f => places.get(frameKey(f))).find(p => p && !p.dependency);
+          if (own) { where = `${own.file}:${own.line}:${own.col}`; break; }
+        }
+        if (!where) continue;
+        const parent = el.parentElement && el.parentElement.closest(`[${ATTR}]`);
+        if (parent && parent.getAttribute(ATTR) === where && parent === el.parentElement) continue;
+        el.setAttribute(ATTR, where);
+        el.setAttribute('data-dic-auto', '');
+      }
+    } catch {
+      // Labels are a help, not a must: the screen works without them
+    } finally {
+      labelling = false;
+      if (relabel) { relabel = false; tagFromReact(); }
+    }
+  }
+  let labelTimer = null;
+  const labelSoon = () => { clearTimeout(labelTimer); labelTimer = setTimeout(tagFromReact, 200); };
+  new MutationObserver(muts => {
+    if (muts.some(m => m.type === 'childList' && m.addedNodes.length)) labelSoon();
+  }).observe(document.documentElement, { childList: true, subtree: true });
+  window.__dicLabelled = () => (adapterTags ? Promise.resolve() : tagFromReact());
+
   // ── Select mode: the canvas takes the pointer, the app doesn't ────────────
   const swallow = e => {
     if (mode !== 'select') return;
@@ -399,6 +480,7 @@
     const screen = dic.screen(frameId);
     const steps = (screen && screen.steps) || [];
     await settle();
+    await tagFromReact();
     for (const [i, step] of steps.entries()) {
       try {
         if (step.click || step.press) {
