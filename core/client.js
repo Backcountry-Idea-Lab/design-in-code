@@ -73,6 +73,7 @@
       tag: el.tagName.toLowerCase(),
       role: el.getAttribute('role') || undefined,
       text: text.length > 90 ? text.slice(0, 90) + '…' : text,
+      fullText: text.slice(0, 2000),
       rect: { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) },
       styles: {
         color: cs.color, backgroundColor: cs.backgroundColor,
@@ -91,8 +92,13 @@
 
   // ── Previews of queued edits: inline styles and flex order, undone exactly ──
   const previews = new Map(); // id → [{ el, prop, old }]
+  // Undoes a preview, leaving alone anything the app has changed since (after an apply,
+  // the real code's values arrive first)
   const unpreview = id => {
-    for (const { el, prop, old } of previews.get(id) || []) el.style[prop] = old;
+    for (const u of previews.get(id) || []) {
+      if (u.node) { if (u.node.nodeValue === u.set) u.node.nodeValue = u.old; }
+      else if (u.el.style[u.prop] === u.set) u.el.style[u.prop] = u.old;
+    }
     previews.delete(id);
   };
   const previewStyle = (id, source, css) => {
@@ -100,8 +106,9 @@
     const undo = [];
     for (const el of document.querySelectorAll(`[${ATTR}="${CSS.escape(source)}"]`)) {
       for (const [prop, value] of Object.entries(css)) {
-        undo.push({ el, prop, old: el.style[prop] });
+        const old = el.style[prop];
         el.style[prop] = value;
+        undo.push({ el, prop, old, set: el.style[prop] });
       }
     }
     previews.set(id, undo);
@@ -116,10 +123,93 @@
       if (!other) continue;
       const order = kids.filter(c => c !== el);
       order.splice(order.indexOf(other) + (position === 'after' ? 1 : 0), 0, el);
-      order.forEach((c, i) => { undo.push({ el: c, prop: 'order', old: c.style.order }); c.style.order = String(i); });
+      order.forEach((c, i) => { const old = c.style.order; c.style.order = String(i); undo.push({ el: c, prop: 'order', old, set: c.style.order }); });
     }
     previews.set(id, undo);
   };
+
+  const directText = el => [...el.childNodes].filter(n => n.nodeType === 3 && n.nodeValue.trim());
+  // "{amount} snow" against "4 cm snow" gives { amount: "4 cm" }
+  const fill = (from, to, shown) => {
+    const names = [];
+    const pattern = from.trim().split(/(\{\w+\})/).map(bit => {
+      const m = bit.match(/^\{(\w+)\}$/);
+      if (m) { names.push(m[1]); return '(.*?)'; }
+      return bit.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    }).join('');
+    const found = shown.trim().match(new RegExp(`^${pattern}$`, 's'));
+    if (!found) return null;
+    const values = Object.fromEntries(names.map((n, i) => [n, found[i + 1]]));
+    return to.replace(/\{(\w+)\}/g, (all, n) => (n in values ? values[n] : all));
+  };
+  const previewText = (id, source, from, to, shared) => {
+    unpreview(id);
+    const undo = [];
+    const scope = shared && !/\{\w+\}/.test(from)
+      ? document.querySelectorAll(`[${ATTR}]`)
+      : document.querySelectorAll(`[${ATTR}="${CSS.escape(source)}"]`);
+    for (const el of scope) {
+      for (const node of directText(el)) {
+        const next = fill(from, to, node.nodeValue);
+        if (next == null) continue;
+        const lead = node.nodeValue.match(/^\s*/)[0], trail = node.nodeValue.match(/\s*$/)[0];
+        const old = node.nodeValue;
+        node.nodeValue = lead + next + trail;
+        undo.push({ node, old, set: node.nodeValue });
+      }
+    }
+    previews.set(id, undo);
+  };
+
+  // ── Editing text in place: a field over the words, styled like them ───────
+  let editor = null;
+  const openTextEditor = value => new Promise(resolve => {
+    if (!selected || !selected.isConnected) return resolve(null);
+    closeEditor();
+    const el = selected;
+    const r = el.getBoundingClientRect();
+    const cs = getComputedStyle(el);
+    let bg = 'rgba(255,255,255,0.96)';
+    for (let p = el; p; p = p.parentElement) {
+      const c = getComputedStyle(p).backgroundColor;
+      if (c && c !== 'rgba(0, 0, 0, 0)' && c !== 'transparent') { bg = c; break; }
+    }
+    const field = document.createElement('textarea');
+    field.value = value;
+    field.spellcheck = true;
+    field.style.cssText = `position:fixed;pointer-events:auto;box-sizing:border-box;resize:none;overflow:hidden;margin:0;
+      left:${r.left - 4}px;top:${r.top - 3}px;width:${Math.max(r.width + 8, 60)}px;min-height:${r.height + 6}px;padding:3px 4px;
+      font-family:${cs.fontFamily};font-size:${cs.fontSize};font-weight:${cs.fontWeight};line-height:${cs.lineHeight};
+      letter-spacing:${cs.letterSpacing};color:${cs.color};text-align:${cs.textAlign};background:${bg};
+      border:0;border-radius:3px;outline:2px solid ${ACCENT};box-shadow:0 4px 16px rgba(0,0,0,.12);`;
+    const grow = () => { field.style.height = 'auto'; field.style.height = field.scrollHeight + 'px'; };
+    let done = false;
+    const finish = result => { if (done) return; done = true; closeEditor(); resolve(result); };
+    field.addEventListener('input', grow);
+    field.addEventListener('keydown', e => {
+      e.stopPropagation();
+      if (e.key === 'Escape') { e.preventDefault(); finish(null); }
+      else if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); finish(field.value); }
+    });
+    field.addEventListener('blur', () => finish(field.value));
+    layer.appendChild(field);
+    editor = field;
+    grow();
+    field.focus();
+    field.select();
+  });
+  const closeEditor = () => { if (editor) { const e = editor; editor = null; e.remove(); } };
+
+  window.addEventListener('dblclick', e => {
+    if (mode !== 'select' || (e.target.closest && e.target.closest('[data-dic-layer]'))) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+    const el = tagged(e.target);
+    if (!el) return;
+    selected = el;
+    dic.editText(describe(el));
+  }, true);
 
   // ── Dragging the selection among its siblings ────────────────────────────
   let drag = null;
@@ -216,7 +306,7 @@
 
   window.addEventListener('keydown', e => {
     const typing = e.target && (e.target.isContentEditable || /^(input|textarea|select)$/i.test(e.target.tagName));
-    if (typing && mode === 'interact') return;
+    if (typing) return;
     if (dic.key(e.key, e)) e.preventDefault();
   }, true);
 
@@ -233,6 +323,8 @@
     },
     previewStyle,
     previewOrder,
+    previewText,
+    openTextEditor,
     unpreview,
     // Describes the selection again, after a preview changed how it looks
     refresh() { return selected && selected.isConnected ? describe(selected) : null; },

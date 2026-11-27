@@ -14,6 +14,9 @@ through a flow) stay where they are.
   appears across your screens, what it sits inside, and its size, type and colours.
 - **Edit it.** Spacing, colour, text style, font size and radius, snapped to your design
   tokens: pick `space.gutter` or `colors.secondary` and that's what goes in the code.
+- **Rewrite it.** Double-click any words on a screen to edit them in place. The change
+  goes where the words are written: in the JSX, in a strings file, or where a component
+  was given them as a prop.
 - **Drag it.** Move the selection among its neighbours to reorder it in the code.
 - **Review before it lands.** Every edit previews on the screens at once and waits in
   the Changes list as a small diff. Apply them together, or discard any.
@@ -89,6 +92,21 @@ with its diff. **Apply** writes them all to your code, and the screens reload wi
 The list is kept in your project's `.design-in-code/` folder, so add that folder to your
 `.gitignore`.
 
+### Editing text
+
+Double-click words on a screen to edit them where they are; press Return to keep the
+change, Shift-Return for a new line, Esc to cancel. The inspector's **Text** section shows
+the same, with where the words live.
+
+Words can be written in the JSX (`<Text>Skip</Text>`), as a string in the code, or in a
+strings file (`t('skip')`, with `strings` in your config). When a component shows a prop
+(`<Text>{label}</Text>`), the canvas follows it back to where the component is used on
+that screen (`<TextLink label={t('allMountains')} />`) and edits it there.
+
+- A string from a strings file changes everywhere it's used, and the preview shows that.
+- Placeholders like `{amount}` must stay in the text: the app fills them in.
+- Words that come from data, like a mountain's name, say so and can't be edited here.
+
 Reordering works between elements written side by side in the same file. Something from
 a list (`.map`), a condition, or another component can't swap with its neighbour there,
 and the canvas says so.
@@ -130,6 +148,7 @@ of this, its entry in Changes says so.
 | `url` | Where your app's dev server runs |
 | `adapter` | Which adapter maps and edits code (default `"react"`); `false` for none |
 | `tokens` | Where your design tokens are, to snap edits to (see below) |
+| `strings` | Where your app's words are kept, if it has a strings file (see below) |
 | `device` | The size of each screen's frame, in CSS pixels (default 390 × 844) |
 | `storage` | Values put in `localStorage` before any screen loads; objects are saved as JSON. Use it to skip onboarding, pick an account, and so on |
 | `flows` | Rows of screens, in order, each with a `title` and an optional `description`; `"connected": false` drops the arrows between them |
@@ -166,6 +185,16 @@ that fails shows on that screen's frame.
 `file` is the module that exports your tokens; each other key names the exported object
 for that kind of token. Every key but `file` is optional. Values the canvas can read
 (numbers, strings, simple sums, other tokens) are shown beside their names.
+
+### Strings
+
+```json
+"strings": { "file": "src/lib/strings.ts", "functions": ["t"], "object": "en" }
+```
+
+`file` is the module that holds your words as an object of strings; `functions` are the
+functions that look one up by its key (`t('skip')`); `object` names the object, when the
+file has more than one (one per language, say).
 
 Every screen shares one browser storage, since they run at one address. States that need
 different stored values can't sit side by side yet.
@@ -224,7 +253,6 @@ development only. Paths are relative to the project folder. That's all the core 
 
 ## Coming next
 
-- Editing text and copy
 - Dragging into another container, and nudging spacing by dragging
 - Isolated storage per screen, so states that need different saved data sit side by side
 - Adapters beyond React

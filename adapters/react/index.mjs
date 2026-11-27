@@ -8,8 +8,8 @@ import { applyPatches, canJoin, diff, inspect as inspectElement, load, parseCode
 
 export const name = 'react';
 
-export function inspect(root, source, config) {
-  return inspectElement(root, source, config.tokens);
+export function inspect(root, source, config, look) {
+  return inspectElement(root, source, config, look);
 }
 
 export function tokens(root, config) {
@@ -17,16 +17,17 @@ export function tokens(root, config) {
 }
 
 const describe = (edit, made) =>
-  edit.kind === 'style' ? `${made.where} · ${edit.prop}: ${valueText(edit.value)}`
+  made.summary ? made.summary
+  : edit.kind === 'style' ? `${made.where} · ${edit.prop}: ${valueText(edit.value)}`
   : edit.kind === 'textStyle' ? `Text style ${edit.from} → ${edit.to}`
   : `Move ${made.moved.what} ${edit.position} ${made.moved.to}`;
 
 // A proposed edit, checked against the code as it is now
 export async function propose(root, edit, config) {
-  const made = await plan(root, edit, config.tokens);
+  const made = await plan(root, edit, config);
   const after = applyPatches(made.ctx.code, [...made.patches, ...made.importPatches]);
   parseCode(after, made.ctx.abs);
-  return { file: made.file, summary: describe(edit, made), diff: diff(made.ctx.code, after), note: made.note };
+  return { file: made.file, summary: describe(edit, made), diff: diff(made.ctx.code, after), note: made.note, key: made.key, text: made.text };
 }
 
 // Applies edits in the order given. Each is planned against the code as it stands, so
@@ -38,7 +39,7 @@ export async function apply(root, edits, config) {
   const results = new Map();
   for (const item of edits) {
     try {
-      const made = await plan(root, item.edit, config.tokens);
+      const made = await plan(root, item.edit, config);
       const group = byFile.get(made.file) ?? { ctx: made.ctx, patches: [], needs: [], ids: [] };
       if (!canJoin(group.patches, made.patches)) {
         results.set(item.id, { status: 'waiting', reason: 'touches the same code as another change; apply again' });

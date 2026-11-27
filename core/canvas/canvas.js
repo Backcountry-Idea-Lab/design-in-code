@@ -152,6 +152,21 @@
       zoomAt(r.left - c.left + cx * scale, r.top - c.top + cy * scale, Math.exp(-deltaY * 0.01));
     },
     key: (key, e) => onKey(key, e),
+    // Double-click: edit the words in place when there's one piece of text to edit
+    async editText(info) {
+      select(info);
+      let data;
+      try { data = await inspectFor(info); } catch (err) { toast(err.message, 4200); return; }
+      const editable = data.text.filter(p => p.editable);
+      if (!data.text.length) { toast('Double-click the words themselves to edit them.', 3200); return; }
+      if (!editable.length) { toast(`This text can't be edited here: ${data.text[0].why}.`, 4200); return; }
+      if (editable.length > 1) { document.querySelector('.text-field')?.focus(); return; }
+      const part = editable[0];
+      const now = pendingText(info, part) ?? part.raw;
+      const value = await clientOf(screens.get(info.frameId))?.openTextEditor(now);
+      if (value == null || value === now) return;
+      proposeText(info, part, value);
+    },
     // Tries each way of naming the drop spot until the code allows one
     async move({ frameId, source, spots }) {
       const meta = { screen: screenName(screens.get(frameId)) };
@@ -320,7 +335,7 @@
         </div>
       </div>
       <div id="edit"></div>
-      ${s.text ? `<div class="section"><h3>Text</h3><p class="quote">${esc(s.text)}</p></div>` : ''}
+      ${s.text ? (config.canEdit ? '<div id="textEdit"></div>' : `<div class="section"><h3>Text</h3><p class="quote">${esc(s.text)}</p></div>`) : ''}
       ${s.chain.length ? `<div class="section"><h3>Inside</h3><ul class="chain">${s.chain.map((src, i) =>
         `<li><button data-src="${esc(src)}"><span class="depth">${'›'.repeat(Math.min(i + 1, 4))}</span>${esc(src.split('/').pop())}</button></li>`).join('')}</ul>
         <p class="hint">⌥-click on a screen also selects the parent.</p></div>` : ''}
@@ -391,6 +406,7 @@
     if (!client) return;
     const e = change.edit;
     if (e.kind === 'move') client.previewOrder(change.id, e.source, e.target, e.position);
+    else if (e.kind === 'text') { if (change.text) client.previewText(change.id, e.source, change.text.from, change.text.to, change.text.shared); }
     else { const css = cssFor(e); if (css) client.previewStyle(change.id, e.source, css); }
   }
   const previewAll = change => { for (const item of screens.values()) previewIn(item, change); };
@@ -436,15 +452,63 @@
     return undefined;
   }
 
+  // What the code says about an element, asked once per selection
+  const inspected = new Map();
+  const inspectFor = s => {
+    const key = `${s.source}|${s.chain.join(',')}`;
+    if (!inspected.has(key)) {
+      const asked = call('POST', '/__dic/api/inspect', { source: s.source, chain: s.chain, text: s.fullText });
+      asked.catch(() => inspected.delete(key));
+      inspected.set(key, asked);
+    }
+    return inspected.get(key);
+  };
+  const pendingText = (s, part) => queue.find(c => c.edit.kind === 'text' &&
+    (part.kind === 'string' ? c.key === `strings|${part.key}` : c.edit.source === s.source && c.edit.part === part.index))?.edit.to;
+  const proposeText = (s, part, to) =>
+    propose({ kind: 'text', source: s.source, part: part.index, to, chain: s.chain, shown: s.fullText },
+      { screen: screenName(screens.get(s.frameId)) }).then(() => render());
+
+  function renderText(s, info) {
+    const host = $('textEdit');
+    if (!host || !info.text) return;
+    if (!info.text.length) { host.innerHTML = `<div class="section"><h3>Text</h3><p class="quote">${esc(s.text)}</p></div>`; return; }
+    host.innerHTML = `<div class="section"><h3>Text</h3>${info.text.map(part => {
+      const where = `${esc(part.where || 'In the code')}${part.via ? ` <small>via ${esc(part.via)}</small>` : ''}`;
+      if (!part.editable) {
+        return `<div class="field-label">From the code</div><p class="quote code">${esc(part.raw)}</p><p class="hint">Not editable here: ${esc(part.why)}.</p>`;
+      }
+      const value = pendingText(s, part) ?? part.raw;
+      const hints = [
+        part.kind === 'string' ? 'Changes everywhere this string is used.' : '',
+        part.placeholders.length ? `Keep ${part.placeholders.join(', ')}: the app fills ${part.placeholders.length === 1 ? 'it' : 'them'} in.` : '',
+      ].filter(Boolean).join(' ');
+      return `<div class="field-label">${where}</div>
+        <textarea class="text-field" data-part="${part.index}" rows="${Math.min(6, Math.ceil(value.length / 34) || 1)}" spellcheck="true">${esc(value)}</textarea>
+        ${hints ? `<p class="hint">${esc(hints)}</p>` : ''}`;
+    }).join('')}<p class="hint">Double-click words on a screen to edit them in place.</p></div>`;
+    host.querySelectorAll('.text-field').forEach(field => {
+      const part = info.text[Number(field.dataset.part)];
+      const before = field.value;
+      const commit = () => { if (field.value !== before) proposeText(s, part, field.value); };
+      field.addEventListener('blur', commit);
+      field.addEventListener('keydown', e => {
+        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); field.blur(); }
+        if (e.key === 'Escape') { field.value = before; field.blur(); }
+      });
+    });
+  }
+
   let editFor = null;
   async function renderEdit(s) {
     const host = $('edit');
     if (!host) return;
     editFor = s.source;
     let info;
-    try { info = await call('POST', '/__dic/api/inspect', { source: s.source }); }
+    try { info = await inspectFor(s); }
     catch (err) { host.innerHTML = `<div class="section"><h3>Style</h3><p class="note">${esc(err.message)}</p></div>`; return; }
     if (editFor !== s.source || !$('edit')) return;
+    renderText(s, info);
 
     const target = info.target;
     const layerOf = ref => info.layers.find(l => l.ref === ref || (ref === 'inline' && l.kind === 'inline'));
@@ -592,7 +656,7 @@
           : 'Nothing could be applied; see the notes on each change', 4200);
         // The screens reload with the real code; the previews step aside once they have
         setTimeout(() => applied.forEach(c => unpreviewAll(c.id)), 2500);
-        if (applied.length) select(null);
+        if (applied.length) { inspected.clear(); select(null); }
       } catch (err) {
         toast(err.message, 4200);
       }

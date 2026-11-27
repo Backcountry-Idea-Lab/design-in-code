@@ -41,8 +41,8 @@ async function api(req, res, path, { root, config, adapter, queue }) {
   try {
     if (path === 'api/tokens' && req.method === 'GET') return json(res, 200, (await adapter.tokens(root, config)) ?? {});
     if (path === 'api/inspect' && req.method === 'POST') {
-      const { source } = await readBody(req);
-      return json(res, 200, await adapter.inspect(root, source, config));
+      const { source, chain, text } = await readBody(req);
+      return json(res, 200, await adapter.inspect(root, source, config, { chain, text }));
     }
     if (path === 'api/queue' && req.method === 'GET') return json(res, 200, queue.list());
     if (path === 'api/queue' && req.method === 'POST') {

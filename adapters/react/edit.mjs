@@ -11,6 +11,8 @@
 
 import { parse } from '@babel/parser';
 import { readFile } from 'node:fs/promises';
+
+import { planText, publicPart, textParts } from './text.mjs';
 import path from 'node:path';
 
 // ── Parsing and walking ─────────────────────────────────────────────────────
@@ -21,7 +23,7 @@ export function parseCode(code, file) {
   return parse(code, { sourceType: 'module', plugins: ts ? ['jsx', 'typescript'] : ['jsx'] });
 }
 
-function walk(node, visit, parent = null) {
+export function walk(node, visit, parent = null) {
   if (!node || typeof node.type !== 'string') return;
   if (visit(node, parent) === false) return;
   for (const key of Object.keys(node)) {
@@ -77,7 +79,7 @@ export async function load(root, relFile) {
   return { root, rel: relFile, abs, code, ast, parents, objects, imports };
 }
 
-function findOpening(ctx, line, column) {
+export function findOpening(ctx, line, column) {
   let found = null;
   walk(ctx.ast.program, node => {
     if (found) return false;
@@ -87,7 +89,7 @@ function findOpening(ctx, line, column) {
   return found;
 }
 
-const elementName = n => n.type === 'JSXIdentifier' ? n.name : n.type === 'JSXMemberExpression' ? `${elementName(n.object)}.${n.property.name}` : '?';
+export const elementName = n => n.type === 'JSXIdentifier' ? n.name : n.type === 'JSXMemberExpression' ? `${elementName(n.object)}.${n.property.name}` : '?';
 
 // ── Styles: what an element's style prop is made of ────────────────────────
 function countUses(ctx, object, key) {
@@ -192,10 +194,10 @@ export async function readTokens(root, config) {
 }
 
 // ── Inspect: what the canvas shows for an element ──────────────────────────
-export async function inspect(root, source, tokensConfig) {
+export async function inspect(root, source, config, look = {}) {
   const { file, line, column } = splitSource(source);
   const ctx = await load(root, file);
-  const tokens = await readTokens(root, tokensConfig).catch(() => null);
+  const tokens = await readTokens(root, config.tokens).catch(() => null);
   const opening = findOpening(ctx, line, column);
   const { layers } = styleOf(ctx, opening, tokens);
   const locals = layers.filter(l => l.kind === 'local' && l.entry);
@@ -206,6 +208,7 @@ export async function inspect(root, source, tokensConfig) {
     // Where a style edit goes unless the person picks: the last local style, else this element
     target: locals.length ? locals[locals.length - 1].ref : 'inline',
     targets: [...locals.map(l => ({ ref: l.ref, uses: l.uses })), { ref: 'inline', uses: 1 }],
+    text: (await textParts(root, source, { strings: config.strings, chain: look.chain, text: look.text }).catch(() => [])).map(publicPart),
   };
 }
 
@@ -329,10 +332,15 @@ export function planImports(ctx, needs, tokens) {
   return [{ start: at, end: at, text: `${at ? '\n' : ''}import { ${missing.join(', ')} } from '${rel}';${at ? '' : '\n'}` }];
 }
 
-export async function plan(root, edit, tokensConfig) {
+export async function plan(root, edit, config) {
+  if (edit.kind === 'text') {
+    // The words may live in another file: a strings file, or where a component is used
+    const made = await planText(root, edit, { strings: config.strings, chain: edit.chain, text: edit.shown });
+    return { ...made, importPatches: [] };
+  }
   const { file, line, column } = splitSource(edit.source);
   const ctx = await load(root, file);
-  const tokens = await readTokens(root, tokensConfig).catch(() => null);
+  const tokens = await readTokens(root, config.tokens).catch(() => null);
   const opening = findOpening(ctx, line, column);
   const made =
     edit.kind === 'style' ? planStyle(ctx, opening, edit, tokens)
