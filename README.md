@@ -12,6 +12,11 @@ through a flow) stay where they are.
 - **Laid out as flows.** First launch, the main journey, settings: each a row, in order.
 - **Select anything.** See the file and line that made it, everywhere else that line
   appears across your screens, what it sits inside, and its size, type and colours.
+- **Edit it.** Spacing, colour, text style, font size and radius, snapped to your design
+  tokens: pick `space.gutter` or `colors.secondary` and that's what goes in the code.
+- **Drag it.** Move the selection among its neighbours to reorder it in the code.
+- **Review before it lands.** Every edit previews on the screens at once and waits in
+  the Changes list as a small diff. Apply them together, or discard any.
 - **Interact.** Switch modes to use the app in place.
 
 ## How it works
@@ -25,26 +30,31 @@ Design in code has a **core** that works for any project that runs in a browser,
   `data-dic="src/app/index.tsx:63:11"`. The core reads only that attribute, so any
   framework can be added by writing an adapter for it.
 
+- An adapter can also edit code. The React adapter changes only the characters an edit
+  needs (it never reformats a file), checks the result still parses, and refuses an edit
+  it can't make cleanly, saying why.
+
 | Adapter | Covers | Status |
 | --- | --- | --- |
 | React | React Native / Expo (web preview), React for the web | Expo tested; React web expected to work, not yet tested |
 
 A project with no adapter still gets the live canvas, its flows and its states;
-selecting an element just can't name its source line yet.
+selecting an element just can't name its source line or edit it yet.
 
 ## Quick start
 
 You need Node 18 or later, and your app's dev server running.
 
-1. Add a `design-in-code.config.json` to your project (see [Config](#config)).
-2. Add the React adapter to your build, in development only (see [React](#react)).
-3. Start the canvas, pointing it at your project folder:
+1. In this folder, run `npm install` once.
+2. Add a `design-in-code.config.json` to your project (see [Config](#config)).
+3. Add the React adapter to your build, in development only (see [React](#react)).
+4. Start the canvas, pointing it at your project folder:
 
    ```bash
    node path/to/design-in-code/bin/design-in-code.mjs path/to/your-project
    ```
 
-4. Open <http://localhost:4100/__dic/>.
+5. Open <http://localhost:4100/__dic/>.
 
 `--port` picks another port for the canvas.
 
@@ -60,7 +70,33 @@ You need Node 18 or later, and your app's dev server running.
 | ⌘ + / ⌘ − / ⌘ 0 | Zoom in, out, to 100% |
 | ⇧ 1 | Fit every screen |
 | ⌥-click | Select the parent of the selection |
+| Drag the selection | Move it before or after a neighbour |
 | Esc, or click the background | Clear the selection |
+
+### Editing
+
+Select an element, then change a field in the inspector and press Return.
+
+- **Edits go to** picks where a change is written: the element's own named style (like
+  `styles.heading`, with how many elements share it), or *this element only*.
+- **Fields** take a number, a colour, or a token's name (`space.gutter`,
+  `colors.secondary`). Colour chips set a colour token in one click.
+- **Text style** swaps the element's text token, like `type.title` for `type.body`.
+
+Each edit appears on every screen at once, as a preview, and joins the **Changes** list
+with its diff. **Apply** writes them all to your code, and the screens reload with it;
+**Discard** drops one, or all. A newer edit to the same property replaces the older one.
+The list is kept in your project's `.design-in-code/` folder, so add that folder to your
+`.gitignore`.
+
+Reordering works between elements written side by side in the same file. Something from
+a list (`.map`), a condition, or another component can't swap with its neighbour there,
+and the canvas says so.
+
+React Native for the web gives plain style objects (like a `type.title` token that isn't
+in a `StyleSheet`) priority over `StyleSheet` styles, whatever their order, while phones
+follow the order. When an edit would look different on the web than on a phone because
+of this, its entry in Changes says so.
 
 ## Config
 
@@ -92,6 +128,8 @@ You need Node 18 or later, and your app's dev server running.
 | --- | --- |
 | `name` | The project's name, shown in the canvas |
 | `url` | Where your app's dev server runs |
+| `adapter` | Which adapter maps and edits code (default `"react"`); `false` for none |
+| `tokens` | Where your design tokens are, to snap edits to (see below) |
 | `device` | The size of each screen's frame, in CSS pixels (default 390 × 844) |
 | `storage` | Values put in `localStorage` before any screen loads; objects are saved as JSON. Use it to skip onboarding, pick an account, and so on |
 | `flows` | Rows of screens, in order, each with a `title` and an optional `description`; `"connected": false` drops the arrows between them |
@@ -118,6 +156,16 @@ Steps:
 
 Each step can take `"after": ms`, how long to wait once it's done (default 350). A step
 that fails shows on that screen's frame.
+
+### Tokens
+
+```json
+"tokens": { "file": "src/lib/theme.ts", "space": "space", "color": "colors", "text": "type", "radius": "radius" }
+```
+
+`file` is the module that exports your tokens; each other key names the exported object
+for that kind of token. Every key but `file` is optional. Values the canvas can read
+(numbers, strings, simple sums, other tokens) are shown beside their names.
 
 Every screen shares one browser storage, since they run at one address. States that need
 different stored values can't sit side by side yet.
@@ -176,9 +224,9 @@ development only. Paths are relative to the project folder. That's all the core 
 
 ## Coming next
 
-- Drag to reorder, nudge spacing and move between containers
-- An inspector that edits spacing, colour, type and text, snapped to your design tokens
-- A review queue: edits collect as proposed code changes you look over and apply together
+- Editing text and copy
+- Dragging into another container, and nudging spacing by dragging
+- Isolated storage per screen, so states that need different saved data sit side by side
 - Adapters beyond React
 
 ## License

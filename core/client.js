@@ -78,11 +78,104 @@
         color: cs.color, backgroundColor: cs.backgroundColor,
         fontFamily: cs.fontFamily.split(',')[0].replace(/"/g, ''), fontSize: cs.fontSize, fontWeight: cs.fontWeight,
         lineHeight: cs.lineHeight, margin: cs.margin, padding: cs.padding, gap: cs.gap,
+        paddingTop: cs.paddingTop, paddingRight: cs.paddingRight, paddingBottom: cs.paddingBottom, paddingLeft: cs.paddingLeft,
+        marginTop: cs.marginTop, marginRight: cs.marginRight, marginBottom: cs.marginBottom, marginLeft: cs.marginLeft,
+        rowGap: cs.rowGap,
         borderRadius: cs.borderRadius, flexDirection: cs.display === 'flex' ? cs.flexDirection : undefined,
         alignItems: cs.display === 'flex' ? cs.alignItems : undefined, justifyContent: cs.display === 'flex' ? cs.justifyContent : undefined,
       },
+      // Siblings it could swap places with, by their source
+      movable: !!el.parentElement && [...el.parentElement.children].some(c => c !== el && c.hasAttribute(ATTR)),
     };
   };
+
+  // ── Previews of queued edits: inline styles and flex order, undone exactly ──
+  const previews = new Map(); // id → [{ el, prop, old }]
+  const unpreview = id => {
+    for (const { el, prop, old } of previews.get(id) || []) el.style[prop] = old;
+    previews.delete(id);
+  };
+  const previewStyle = (id, source, css) => {
+    unpreview(id);
+    const undo = [];
+    for (const el of document.querySelectorAll(`[${ATTR}="${CSS.escape(source)}"]`)) {
+      for (const [prop, value] of Object.entries(css)) {
+        undo.push({ el, prop, old: el.style[prop] });
+        el.style[prop] = value;
+      }
+    }
+    previews.set(id, undo);
+  };
+  const previewOrder = (id, source, target, position) => {
+    unpreview(id);
+    const undo = [];
+    for (const el of document.querySelectorAll(`[${ATTR}="${CSS.escape(source)}"]`)) {
+      const parent = el.parentElement;
+      const kids = parent ? [...parent.children] : [];
+      const other = kids.find(c => c !== el && c.getAttribute(ATTR) === target);
+      if (!other) continue;
+      const order = kids.filter(c => c !== el);
+      order.splice(order.indexOf(other) + (position === 'after' ? 1 : 0), 0, el);
+      order.forEach((c, i) => { undo.push({ el: c, prop: 'order', old: c.style.order }); c.style.order = String(i); });
+    }
+    previews.set(id, undo);
+  };
+
+  // ── Dragging the selection among its siblings ────────────────────────────
+  let drag = null;
+  let justDragged = false;
+  const dropBox = box(`background:${ACCENT};border-radius:2px;`);
+  window.addEventListener('pointerdown', e => {
+    if (mode !== 'select' || e.button !== 0 || !selected) return;
+    if (!selected.isConnected || !selected.contains(e.target) || !selected.parentElement) return;
+    const parent = selected.parentElement;
+    const siblings = [...parent.children].filter(c => c !== selected && c.hasAttribute(ATTR) && c.getBoundingClientRect().height > 0);
+    if (!siblings.length) return;
+    const dir = getComputedStyle(parent).flexDirection;
+    drag = { x: e.clientX, y: e.clientY, siblings, row: dir === 'row' || dir === 'row-reverse', active: false, drop: null };
+  }, true);
+  window.addEventListener('pointermove', e => {
+    if (!drag) return;
+    if (!drag.active && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 6) return;
+    if (!drag.active) { drag.active = true; drag.opacity = selected.style.opacity; selected.style.opacity = '0.4'; }
+    // The nearest sibling edge to the pointer, along the parent's direction
+    let best = null;
+    for (const s of drag.siblings) {
+      const r = s.getBoundingClientRect();
+      const mid = drag.row ? r.left + r.width / 2 : r.top + r.height / 2;
+      const at = drag.row ? e.clientX : e.clientY;
+      const position = at < mid ? 'before' : 'after';
+      const edge = drag.row ? (position === 'before' ? r.left : r.right) : (position === 'before' ? r.top : r.bottom);
+      const d = Math.abs(at - edge);
+      if (!best || d < best.d) best = { d, el: s, position, r };
+    }
+    drag.drop = best;
+    if (best) {
+      const { r } = best;
+      const line = drag.row
+        ? { left: (best.position === 'before' ? r.left : r.right) - 1, top: r.top, width: 3, height: r.height }
+        : { left: r.left, top: (best.position === 'before' ? r.top : r.bottom) - 1, width: r.width, height: 3 };
+      Object.assign(dropBox.style, { display: 'block', left: line.left + 'px', top: line.top + 'px', width: line.width + 'px', height: line.height + 'px' });
+    }
+  }, true);
+  window.addEventListener('pointerup', () => {
+    if (!drag) return;
+    const done = drag;
+    drag = null;
+    dropBox.style.display = 'none';
+    if (!done.active) return;
+    selected.style.opacity = done.opacity || '';
+    justDragged = true;
+    setTimeout(() => { justDragged = false; }, 50);
+    if (!done.drop) return;
+    // "Before B" is also "after the one before B": the code may only allow one of them
+    const kids = done.siblings;
+    const i = kids.indexOf(done.drop.el);
+    const neighbour = done.drop.position === 'before' ? kids[i - 1] : kids[i + 1];
+    const spots = [{ target: done.drop.el.getAttribute(ATTR), position: done.drop.position }];
+    if (neighbour) spots.push({ target: neighbour.getAttribute(ATTR), position: done.drop.position === 'before' ? 'after' : 'before' });
+    dic.move({ frameId, source: selected.getAttribute(ATTR), spots });
+  }, true);
 
   // ── Select mode: the canvas takes the pointer, the app doesn't ────────────
   const swallow = e => {
@@ -97,15 +190,19 @@
   window.addEventListener('click', e => {
     if (mode !== 'select') return;
     swallow(e);
+    if (justDragged) return;
     const el = tagged(e.target);
     if (!el) return;
     // Clicking the selection again selects its tagged parent, like a layer list
-    selected = e.altKey && selected && el.contains(selected) ? tagged(selected.parentElement) || el : el;
+    // ⌥-click inside the selection climbs one level each time
+    selected = e.altKey && selected && selected.isConnected && selected.contains(e.target)
+      ? tagged(selected.parentElement) || selected
+      : el;
     dic.select(describe(selected));
   }, true);
   window.addEventListener('pointermove', e => {
     if (mode !== 'select') { hovered = null; return; }
-    hovered = tagged(e.target);
+    hovered = drag && drag.active ? null : tagged(e.target);
   }, true);
   window.addEventListener('pointerleave', () => { hovered = null; }, true);
   document.addEventListener('mouseleave', () => { hovered = null; });
@@ -134,6 +231,11 @@
       matchBoxes = matches.map(() => box(`outline:1px dashed ${ACCENT};`));
       return matches.length;
     },
+    previewStyle,
+    previewOrder,
+    unpreview,
+    // Describes the selection again, after a preview changed how it looks
+    refresh() { return selected && selected.isConnected ? describe(selected) : null; },
     count(source) {
       return document.querySelectorAll(`[${ATTR}="${CSS.escape(source)}"]`).length;
     },

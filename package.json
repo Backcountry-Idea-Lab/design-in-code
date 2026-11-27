@@ -1,15 +1,36 @@
 {
   "name": "design-in-code",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A live design canvas of every screen in your app, mapped back to the code that makes it",
   "license": "MIT",
   "type": "module",
-  "bin": { "design-in-code": "bin/design-in-code.mjs" },
+  "bin": {
+    "design-in-code": "bin/design-in-code.mjs"
+  },
   "exports": {
     "./babel": "./adapters/react/babel-plugin.cjs"
   },
-  "files": ["bin", "core", "adapters"],
-  "engines": { "node": ">=18" },
-  "repository": { "type": "git", "url": "https://github.com/Backcountry-Idea-Lab/design-in-code.git" },
-  "keywords": ["design", "canvas", "react", "react-native", "expo", "prototyping"]
+  "files": [
+    "bin",
+    "core",
+    "adapters"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Backcountry-Idea-Lab/design-in-code.git"
+  },
+  "keywords": [
+    "design",
+    "canvas",
+    "react",
+    "react-native",
+    "expo",
+    "prototyping"
+  ],
+  "dependencies": {
+    "@babel/parser": "^7.29.15"
+  }
 }

@@ -12,6 +12,8 @@ import { readFile } from 'node:fs/promises';
 import { extname, join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { createQueue } from './queue.mjs';
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -22,16 +24,66 @@ const TYPES = {
 };
 const CLIENT_TAG = '<script src="/__dic/client.js"></script>';
 
-export function startServer({ config, root, port }) {
+const readBody = req => new Promise((resolve, reject) => {
+  const chunks = [];
+  req.on('data', c => chunks.push(c));
+  req.on('end', () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); } catch (e) { reject(e); } });
+  req.on('error', reject);
+});
+const json = (res, status, body) => {
+  res.writeHead(status, { 'content-type': TYPES['.json'], 'cache-control': 'no-store' });
+  res.end(JSON.stringify(body));
+};
+
+// The code-editing API, when the project's adapter can edit
+async function api(req, res, path, { root, config, adapter, queue }) {
+  if (!adapter) return json(res, 404, { error: 'This project has no adapter that edits code.' });
+  try {
+    if (path === 'api/tokens' && req.method === 'GET') return json(res, 200, (await adapter.tokens(root, config)) ?? {});
+    if (path === 'api/inspect' && req.method === 'POST') {
+      const { source } = await readBody(req);
+      return json(res, 200, await adapter.inspect(root, source, config));
+    }
+    if (path === 'api/queue' && req.method === 'GET') return json(res, 200, queue.list());
+    if (path === 'api/queue' && req.method === 'POST') {
+      const { edit, meta } = await readBody(req);
+      return json(res, 200, await queue.propose(edit, meta));
+    }
+    if (path.startsWith('api/queue') && req.method === 'DELETE') {
+      await queue.remove(path.split('/')[2]);
+      return json(res, 200, queue.list());
+    }
+    if (path === 'api/apply' && req.method === 'POST') {
+      const { ids } = await readBody(req);
+      return json(res, 200, await queue.apply(ids));
+    }
+    return json(res, 404, { error: 'Not found' });
+  } catch (err) {
+    return json(res, 422, { error: err.message });
+  }
+}
+
+export async function startServer({ config, root, port }) {
   const target = new URL(config.url);
+  const adapterName = config.adapter ?? 'react';
+  let adapter = null, queue = null;
+  if (adapterName && /^[a-z0-9-]+$/.test(adapterName)) {
+    try {
+      adapter = await import(`../adapters/${adapterName}/index.mjs`);
+      queue = await createQueue({ root, adapter, config });
+    } catch (err) {
+      console.warn(`design-in-code: the ${adapterName} adapter can't edit code here (${err.message}); the canvas still works`);
+    }
+  }
 
   const serveOwn = async (req, res) => {
     const path = new URL(req.url, 'http://x').pathname.replace(/^\/__dic\/?/, '');
     if (path === 'config') {
       res.writeHead(200, { 'content-type': TYPES['.json'], 'cache-control': 'no-store' });
-      res.end(JSON.stringify({ ...config, root }));
+      res.end(JSON.stringify({ ...config, root, canEdit: !!adapter }));
       return;
     }
+    if (path.startsWith('api/')) return api(req, res, path, { root, config, adapter, queue });
     const file = path === '' ? 'canvas/index.html' : path === 'client.js' ? 'client.js' : `canvas/${path}`;
     // Only files under core/ are served
     const full = join(HERE, file);

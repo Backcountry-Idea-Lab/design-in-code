@@ -23,6 +23,9 @@
   let view = saved.view || null; // { x, y, zoom }
   let mode = saved.mode || 'select';
   let selection = null;
+  let queue = [];      // edits waiting for review
+  let tokens = null;   // the project's design tokens, when its adapter reads them
+  let tab = 'inspect'; // the inspector's tab: inspect or changes
 
   // ── Seed the app's storage before any screen loads ────────────────────────
   for (const [key, value] of Object.entries(config.storage || {})) {
@@ -111,9 +114,9 @@
     item.iframe.src = 'about:blank';
     requestAnimationFrame(() => { item.iframe.src = item.screen.path || '/'; });
   };
-  const queue = [...screens.values()];
+  const toLoad = [...screens.values()];
   const loadNext = () => {
-    const next = queue.shift();
+    const next = toLoad.shift();
     if (next) { load(next); setTimeout(loadNext, 350); }
   };
   loadNext();
@@ -132,6 +135,8 @@
       // A screen that reloads keeps showing where the selection appears
       try { item.iframe.contentWindow.__dicClient?.highlight(selection.source); } catch { /* not ours */ }
     }
+    // …and every change waiting in the queue
+    if (status === 'ready') for (const change of queue) previewIn(item, change);
   }
   const clientOf = item => { try { return item.iframe.contentWindow.__dicClient || null; } catch { return null; } };
 
@@ -147,6 +152,18 @@
       zoomAt(r.left - c.left + cx * scale, r.top - c.top + cy * scale, Math.exp(-deltaY * 0.01));
     },
     key: (key, e) => onKey(key, e),
+    // Tries each way of naming the drop spot until the code allows one
+    async move({ frameId, source, spots }) {
+      const meta = { screen: screenName(screens.get(frameId)) };
+      let last = null;
+      for (const { target, position } of spots) {
+        if (target === source) continue;
+        try { return await propose({ kind: 'move', source, target, position }, meta, { quiet: true }); }
+        catch (err) { last = err; }
+      }
+      if (last) toast(last.message, 4200);
+      return null;
+    },
   };
 
   // ── View: pan and zoom ────────────────────────────────────────────────────
@@ -175,6 +192,9 @@
     zoomAt(c.width / 2, c.height / 2, factor);
   };
   if (view) apply(); else fit();
+  // A field focused inside a screen makes the browser scroll the canvas to show it; the
+  // canvas moves only by its own pan and zoom
+  canvas.addEventListener('scroll', () => { canvas.scrollLeft = 0; canvas.scrollTop = 0; });
 
   canvas.addEventListener('wheel', e => {
     e.preventDefault();
@@ -213,7 +233,7 @@
   $('zoomOut').addEventListener('click', () => zoomCenter(0.8));
   $('zoomLevel').addEventListener('click', () => zoomCenter(1 / view.zoom));
   $('fit').addEventListener('click', fit);
-  $('reloadAll').addEventListener('click', () => { queue.push(...screens.values()); loadNext(); });
+  $('reloadAll').addEventListener('click', () => { toLoad.push(...screens.values()); loadNext(); });
 
   // ── Modes ─────────────────────────────────────────────────────────────────
   const setMode = next => {
@@ -239,7 +259,7 @@
     return false;
   }
   window.addEventListener('keydown', e => {
-    if (e.target.closest && e.target.closest('input,textarea')) return;
+    if (e.target.closest && e.target.closest('input,textarea,select')) return;
     if (e.code === 'Space' && !spaceHeld) { spaceHeld = true; canvas.classList.add('space'); e.preventDefault(); return; }
     if (onKey(e.key, e)) e.preventDefault();
   });
@@ -253,16 +273,17 @@
     const m = String(src).match(/^(.*?):(\d+)(?::(\d+))?$/);
     return m ? { file: m[1], line: m[2], col: m[3] } : { file: String(src) };
   };
-  const toast = text => {
+  const toast = (text, ms = 2000) => {
     const t = $('toast');
     t.textContent = text;
     t.classList.add('show');
     clearTimeout(toast.timer);
-    toast.timer = setTimeout(() => t.classList.remove('show'), 1600);
+    toast.timer = setTimeout(() => t.classList.remove('show'), ms);
   };
 
   function select(info) {
     selection = info;
+    if (info && tab !== 'inspect') setTab('inspect');
     for (const item of screens.values()) {
       item.el.classList.toggle('is-selected', !!info && item.screen.id === info.frameId);
       const client = clientOf(item);
@@ -274,6 +295,7 @@
   }
 
   function render() {
+    if (tab === 'changes') { details.hidden = true; empty.hidden = true; return; }
     if (!selection) { details.hidden = true; empty.hidden = false; return; }
     const s = selection;
     const { file, line } = splitSource(s.source);
@@ -297,6 +319,7 @@
           ${where.length > 1 ? `<ul>${where.map(item => `<li>${esc(name(item))}${item.uses > 1 ? ` (${item.uses})` : ''}</li>`).join('')}</ul>` : ''}
         </div>
       </div>
+      <div id="edit"></div>
       ${s.text ? `<div class="section"><h3>Text</h3><p class="quote">${esc(s.text)}</p></div>` : ''}
       ${s.chain.length ? `<div class="section"><h3>Inside</h3><ul class="chain">${s.chain.map((src, i) =>
         `<li><button data-src="${esc(src)}"><span class="depth">${'›'.repeat(Math.min(i + 1, 4))}</span>${esc(src.split('/').pop())}</button></li>`).join('')}</ul>
@@ -330,5 +353,258 @@
       const info = clientOf(item)?.selectSource(b.dataset.src);
       if (info) select(info);
     }));
+    if (config.canEdit) renderEdit(s);
+  }
+
+  // ── Editing: the inspector's fields, each edit a proposed code change ─────
+  const screenName = item => item ? `${item.screen.title || item.screen.id}${item.screen.state ? ` · ${item.screen.state}` : ''}` : '';
+  const SPACE_PROPS = ['paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'marginTop', 'marginRight', 'marginBottom', 'marginLeft', 'gap', 'borderRadius', 'fontSize'];
+  const COLOR_PROPS = ['color', 'backgroundColor'];
+  const px = v => (typeof v === 'number' ? `${v}px` : v);
+
+  const tokenValue = token => {
+    if (!tokens) return undefined;
+    const [object, key] = String(token).split('.');
+    const group = Object.entries(tokens.names || {}).find(([, name]) => name === object)?.[0];
+    return group ? tokens.groups[group]?.[key] : undefined;
+  };
+  const valueOf = v => ('token' in v ? tokenValue(v.token) : 'number' in v ? v.number : v.string);
+
+  // What a change looks like before it's in the code: CSS on the elements it touches
+  function cssFor(edit) {
+    if (edit.kind === 'style') {
+      const v = valueOf(edit.value);
+      if (v == null) return null;
+      return { [edit.prop]: COLOR_PROPS.includes(edit.prop) ? v : px(v) };
+    }
+    if (edit.kind === 'textStyle') {
+      const t = tokenValue(edit.to);
+      if (!t) return null;
+      const css = {};
+      for (const k of ['fontFamily', 'fontSize', 'lineHeight', 'letterSpacing', 'color']) if (t[k] != null) css[k] = k === 'fontFamily' || k === 'color' ? t[k] : px(t[k]);
+      return css;
+    }
+    return null;
+  }
+  function previewIn(item, change) {
+    const client = clientOf(item);
+    if (!client) return;
+    const e = change.edit;
+    if (e.kind === 'move') client.previewOrder(change.id, e.source, e.target, e.position);
+    else { const css = cssFor(e); if (css) client.previewStyle(change.id, e.source, css); }
+  }
+  const previewAll = change => { for (const item of screens.values()) previewIn(item, change); };
+  const unpreviewAll = id => { for (const item of screens.values()) clientOf(item)?.unpreview(id); };
+
+  async function call(method, url, body) {
+    const res = await fetch(url, { method, headers: body ? { 'content-type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `${res.status}`);
+    return data;
+  }
+
+  async function propose(edit, meta, { quiet = false } = {}) {
+    try {
+      const change = await call('POST', '/__dic/api/queue', { edit, meta });
+      const replaced = queue.find(c => c.key === change.key);
+      if (replaced) unpreviewAll(replaced.id);
+      queue = [...queue.filter(c => c.key !== change.key), change];
+      previewAll(change);
+      renderQueue();
+      toast(`Added to changes: ${change.summary}`);
+      return change;
+    } catch (err) {
+      if (quiet) throw err;
+      toast(err.message, 4200);
+      return null;
+    }
+  }
+
+  // Parses what was typed: a number, a colour, or a token's name
+  function parseValue(prop, raw) {
+    const text = raw.trim();
+    if (!text) return null;
+    const isColor = COLOR_PROPS.includes(prop);
+    const group = isColor ? 'color' : prop === 'borderRadius' && tokens?.names?.radius ? 'radius' : 'space';
+    const object = tokens?.names?.[group];
+    if (object) {
+      const key = text.startsWith(`${object}.`) ? text.slice(object.length + 1) : text;
+      if (tokens.groups[group] && key in tokens.groups[group]) return { token: `${object}.${key}` };
+    }
+    if (!isColor && /^-?\d+(\.\d+)?(px)?$/.test(text)) return { number: parseFloat(text) };
+    if (isColor && /^(#[0-9a-f]{3,8}|rgba?\(.+\)|hsla?\(.+\)|[a-z]+)$/i.test(text)) return { string: text };
+    return undefined;
+  }
+
+  let editFor = null;
+  async function renderEdit(s) {
+    const host = $('edit');
+    if (!host) return;
+    editFor = s.source;
+    let info;
+    try { info = await call('POST', '/__dic/api/inspect', { source: s.source }); }
+    catch (err) { host.innerHTML = `<div class="section"><h3>Style</h3><p class="note">${esc(err.message)}</p></div>`; return; }
+    if (editFor !== s.source || !$('edit')) return;
+
+    const target = info.target;
+    const layerOf = ref => info.layers.find(l => l.ref === ref || (ref === 'inline' && l.kind === 'inline'));
+    // A field shows the code's own value where the target sets one, else what the screen shows
+    const pending = (prop, tgt) => queue.find(c => c.edit.kind === 'style' && c.edit.source === s.source && c.edit.prop === prop && (c.edit.target || 'inline') === tgt);
+    const shown = (prop, tgt) => {
+      const p = pending(prop, tgt);
+      if (p) { const v = p.edit.value; return { text: 'token' in v ? v.token : String(v.number ?? v.string), token: 'token' in v }; }
+      const code = layerOf(tgt)?.props?.[prop];
+      if (code != null) return { text: code.replace(/^'|'$/g, ''), token: /^[A-Za-z_$][\w$]*\.[\w$]+$/.test(code) };
+      const live = s.styles[prop];
+      if (live == null) return { text: '' };
+      if (COLOR_PROPS.includes(prop)) return { text: live, token: false };
+      const n = parseFloat(live);
+      return { text: Number.isFinite(n) ? String(Math.round(n * 100) / 100) : '', token: false };
+    };
+    const num = (prop, short, wide) => {
+      const v = shown(prop, target);
+      return `<label class="num${wide ? ' wide' : ''}${v.token ? ' is-token' : ''}" title="${prop}">${wide ? '' : `<span>${short}</span>`}
+        <input data-prop="${prop}" value="${esc(v.text)}" list="dicSpace" spellcheck="false" autocomplete="off"></label>`;
+    };
+    const color = (prop, label) => {
+      const v = shown(prop, target);
+      const swatch = v.token ? tokenValue(v.text) : v.text;
+      return `<div class="field-label">${label}</div>
+        <div class="color-field"><span class="swatch" style="background:${esc(swatch || 'transparent')}"></span>
+        <label class="num wide${v.token ? ' is-token' : ''}"><input data-prop="${prop}" value="${esc(v.text)}" list="dicColor" spellcheck="false" autocomplete="off"></label></div>
+        ${tokens?.groups?.color ? `<div class="chips">${Object.entries(tokens.groups.color).map(([k, c]) =>
+          `<button class="chip" data-prop="${prop}" data-token="${esc(tokens.names.color)}.${esc(k)}" title="${esc(c)}"><i style="background:${esc(c)}"></i>${esc(k)}</button>`).join('')}</div>` : ''}`;
+    };
+    const textLayer = info.layers.find(l => l.kind === 'token' && l.group === 'text');
+    const targetLabel = t => t.ref === 'inline' ? 'This element only' : `${t.ref} · ${t.uses} ${t.uses === 1 ? 'use' : 'uses'} in this file`;
+
+    host.innerHTML = `
+      <div class="section">
+        <h3>Style</h3>
+        <div class="field-label">Edits go to <small>${esc(info.file.split('/').pop())}</small></div>
+        <div class="target"><select id="target">${info.targets.map(t => `<option value="${esc(t.ref)}"${t.ref === target ? ' selected' : ''}>${esc(targetLabel(t))}</option>`).join('')}</select></div>
+        ${textLayer && tokens?.groups?.text ? `
+          <div class="field-label">Text style <small>${esc(tokens.file.split('/').pop())}</small></div>
+          <select class="select" id="textStyle">${Object.keys(tokens.groups.text).map(k => {
+            const ref = `${tokens.names.text}.${k}`;
+            const p = queue.find(c => c.edit.kind === 'textStyle' && c.edit.source === s.source);
+            const now = p ? p.edit.to : textLayer.ref;
+            return `<option value="${esc(ref)}"${ref === now ? ' selected' : ''}>${esc(k)} · ${esc(tokens.groups.text[k].fontSize ?? '')}</option>`;
+          }).join('')}</select>` : ''}
+        <div class="field-label">Padding <small>top · right · bottom · left</small></div>
+        <div class="box-model">${num('paddingTop', 'T')}${num('paddingRight', 'R')}${num('paddingBottom', 'B')}${num('paddingLeft', 'L')}</div>
+        <div class="field-label">Margin <small>top · right · bottom · left</small></div>
+        <div class="box-model">${num('marginTop', 'T')}${num('marginRight', 'R')}${num('marginBottom', 'B')}${num('marginLeft', 'L')}</div>
+        <div class="row-fields">
+          <div><div class="field-label">Gap</div>${num('gap', '', true)}</div>
+          <div><div class="field-label">Radius</div>${num('borderRadius', '', true)}</div>
+        </div>
+        ${s.text ? `<div class="field-label">Font size</div>${num('fontSize', '', true)}` : ''}
+        ${s.text ? color('color', 'Text colour') : ''}
+        ${color('backgroundColor', 'Background')}
+        ${s.movable ? '<p class="hint">Drag the selection to move it among its neighbours.</p>' : ''}
+      </div>
+      <datalist id="dicSpace">${tokens?.groups?.space ? Object.entries(tokens.groups.space).map(([k, v]) => `<option value="${esc(tokens.names.space)}.${esc(k)}">${esc(v)}</option>`).join('') : ''}</datalist>
+      <datalist id="dicColor">${tokens?.groups?.color ? Object.entries(tokens.groups.color).map(([k, v]) => `<option value="${esc(tokens.names.color)}.${esc(k)}">${esc(v)}</option>`).join('') : ''}</datalist>`;
+
+    const meta = () => ({ screen: screenName(screens.get(s.frameId)) });
+    const currentTarget = () => $('target').value;
+    host.querySelectorAll('input[data-prop]').forEach(input => {
+      const before = input.value;
+      const commit = () => {
+        if (input.value === before) return;
+        const value = parseValue(input.dataset.prop, input.value);
+        if (value === undefined) {
+          toast(COLOR_PROPS.includes(input.dataset.prop) ? 'Use a colour like #333 or a token like colors.text' : 'Use a number, or a token like space.gutter', 3600);
+          input.value = before;
+          return;
+        }
+        if (value) propose({ kind: 'style', source: s.source, target: currentTarget(), prop: input.dataset.prop, value }, meta()).then(() => render());
+      };
+      input.addEventListener('change', commit);
+      input.addEventListener('keydown', e => { if (e.key === 'Enter') input.blur(); if (e.key === 'Escape') { input.value = before; input.blur(); } });
+    });
+    host.querySelectorAll('.chip').forEach(chip => chip.addEventListener('click', () =>
+      propose({ kind: 'style', source: s.source, target: currentTarget(), prop: chip.dataset.prop, value: { token: chip.dataset.token } }, meta()).then(() => render())));
+    $('textStyle')?.addEventListener('change', e => {
+      if (e.target.value === textLayer.ref) return;
+      propose({ kind: 'textStyle', source: s.source, from: textLayer.ref, to: e.target.value }, meta()).then(() => render());
+    });
+    $('target').addEventListener('change', () => { info.target = currentTarget(); });
+  }
+
+  // ── The review queue ──────────────────────────────────────────────────────
+  const X = '<svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>';
+  function setTab(next) {
+    tab = next;
+    document.querySelectorAll('.tab').forEach(t => t.setAttribute('aria-selected', String(t.dataset.tab === tab)));
+    $('queue').hidden = tab !== 'changes';
+    render();
+  }
+  document.querySelectorAll('.tab').forEach(t => t.addEventListener('click', () => setTab(t.dataset.tab)));
+  $('changesButton').addEventListener('click', () => setTab('changes'));
+
+  function renderQueue() {
+    const n = queue.length;
+    $('changesCount').textContent = String(n);
+    $('tabCount').textContent = n ? String(n) : '';
+    $('changesButton').hidden = n === 0;
+    const host = $('queue');
+    if (!n) {
+      host.innerHTML = '<div class="queue-empty"><p class="empty-title">No changes yet</p><p class="empty-body">Edit a selected element, or drag it to a new place. Changes wait here until you apply them to your code.</p></div>';
+      return;
+    }
+    host.innerHTML = `<ul class="queue-list">${queue.map(c => `
+      <li class="change">
+        <div class="change-head">
+          <div class="change-title">${esc(c.summary)}<div class="change-meta">${esc(c.file)}${c.meta?.screen ? ` · from ${esc(c.meta.screen)}` : ''}</div></div>
+          <button class="discard" data-id="${esc(c.id)}" title="Discard this change" aria-label="Discard this change">${X}</button>
+        </div>
+        ${c.problem ? `<div class="change-problem">${esc(c.problem)}</div>` : ''}
+        ${c.note ? `<div class="change-note">${esc(c.note)}</div>` : ''}
+        <div class="diff">${(c.diff || []).map(l => `<div class="${l.type}">${l.type === 'added' ? '+' : l.type === 'removed' ? '−' : ' '} ${esc(l.text)}</div>`).join('')}</div>
+      </li>`).join('')}</ul>
+      <div class="queue-foot">
+        <button class="secondary" id="discardAll">Discard all</button>
+        <button class="primary" id="applyAll">Apply ${n} ${n === 1 ? 'change' : 'changes'} to code</button>
+      </div>`;
+    host.querySelectorAll('.discard').forEach(b => b.addEventListener('click', async () => {
+      await call('DELETE', `/__dic/api/queue/${b.dataset.id}`).catch(err => toast(err.message));
+      unpreviewAll(b.dataset.id);
+      queue = queue.filter(c => c.id !== b.dataset.id);
+      renderQueue();
+    }));
+    $('discardAll').addEventListener('click', async () => {
+      await call('DELETE', '/__dic/api/queue').catch(err => toast(err.message));
+      queue.forEach(c => unpreviewAll(c.id));
+      queue = [];
+      renderQueue();
+    });
+    $('applyAll').addEventListener('click', async e => {
+      e.target.disabled = true;
+      e.target.textContent = 'Applying…';
+      try {
+        const { applied, remaining } = await call('POST', '/__dic/api/apply', {});
+        queue = remaining;
+        const files = [...new Set(applied.map(c => c.file))];
+        toast(applied.length
+          ? `Applied ${applied.length} ${applied.length === 1 ? 'change' : 'changes'} to ${files.join(', ')}`
+          : 'Nothing could be applied; see the notes on each change', 4200);
+        // The screens reload with the real code; the previews step aside once they have
+        setTimeout(() => applied.forEach(c => unpreviewAll(c.id)), 2500);
+        if (applied.length) select(null);
+      } catch (err) {
+        toast(err.message, 4200);
+      }
+      renderQueue();
+    });
+  }
+
+  if (config.canEdit) {
+    $('tabs').hidden = false;
+    try { tokens = await call('GET', '/__dic/api/tokens'); } catch { tokens = null; }
+    try { queue = await call('GET', '/__dic/api/queue'); } catch { queue = []; }
+    renderQueue();
+    for (const change of queue) previewAll(change);
   }
 })();

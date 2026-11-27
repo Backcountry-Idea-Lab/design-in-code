@@ -27,6 +27,9 @@
       <button class="text" id="fit" title="Fit all screens (⇧1)">Fit</button>
       <span class="divider"></span>
       <button class="text" id="reloadAll" title="Reload every screen">Reload all</button>
+      <button class="changes-button" id="changesButton" title="Edits waiting to go into your code" hidden>
+        Changes <span class="badge" id="changesCount">0</span>
+      </button>
     </div>
   </header>
 
@@ -37,6 +40,11 @@
     </div>
 
     <aside class="inspector" id="inspector" aria-label="Inspector">
+      <div class="tabs" role="tablist" id="tabs" hidden>
+        <button role="tab" class="tab" data-tab="inspect" aria-selected="true">Inspect</button>
+        <button role="tab" class="tab" data-tab="changes" aria-selected="false">Changes <span class="tab-count" id="tabCount"></span></button>
+      </div>
+      <div class="queue" id="queue" hidden></div>
       <div class="empty" id="empty">
         <svg viewBox="0 0 48 48" aria-hidden="true"><rect x="8" y="6" width="22" height="36" rx="4"/><path d="M22 22l16 8-6 2-3 6z"/></svg>
         <p class="empty-title">Select anything on a screen</p>
