@@ -187,6 +187,11 @@
     iframe.title = `${screen.title || screen.id}${screen.state ? `, ${screen.state}` : ''}`;
     iframe.dataset.frameId = screen.id;
     el.querySelector('.reload').addEventListener('click', () => load(item));
+    // A screen's name picks it, for exporting; ⇧-click adds or takes it away
+    el.querySelector('.frame-head').addEventListener('click', e => {
+      if (e.target.closest('a, button')) return;
+      pickScreen(item.screen.id, e.shiftKey || e.metaKey);
+    });
     world.appendChild(el);
     Object.assign(item, { el, iframe });
   }
@@ -381,6 +386,7 @@
   setMode(mode);
 
   function onKey(key, e) {
+    if ((e.metaKey || e.ctrlKey) && (key === 'a' || key === 'A')) { pickAll(); return true; }
     if (key.startsWith('Arrow') && selection && mode === 'select' && config.canEdit) {
       const step = e.shiftKey ? 10 : 1;
       const forward = key === 'ArrowDown' || key === 'ArrowRight';
@@ -397,7 +403,7 @@
     if (key === 'v' || key === 'V') { setMode('select'); return true; }
     if (key === 'i' || key === 'I') { setMode('interact'); return true; }
     if (key === '!' && e.shiftKey) { fit(); return true; }
-    if (key === 'Escape') { select(null); return true; }
+    if (key === 'Escape') { select(null); pickScreen(null); return true; }
     return false;
   }
   window.addEventListener('keydown', e => {
@@ -424,6 +430,7 @@
   };
 
   function select(info) {
+    if (info && picked.size) { picked.clear(); markPicked(); }
     if (nudge && (!info || info.source !== nudge.s.source)) flushNudge();
     selection = info;
     if (info && tab !== 'inspect') setTab('inspect');
@@ -439,6 +446,7 @@
 
   function render() {
     if (tab === 'changes') { details.hidden = true; empty.hidden = true; return; }
+    if (picked.size) { renderExport(); return; }
     if (!selection) { details.hidden = true; empty.hidden = false; return; }
     const s = selection;
     const { file, line } = splitSource(s.source);
@@ -498,6 +506,80 @@
     }));
     if (config.canEdit) renderEdit(s);
   }
+
+  // ── Export: picked screens as PNG, JPEG or SVG files ──────────────────────
+  const picked = new Set();
+  const EXPORT_KEY = 'dic:export';
+  const exportPrefs = (() => { try { return { format: 'png', scale: 2, ...JSON.parse(localStorage.getItem(EXPORT_KEY) || '{}') }; } catch { return { format: 'png', scale: 2 }; } })();
+  let exported = null; // the last export's files
+  function markPicked() {
+    for (const item of screens.values()) item.el.classList.toggle('is-picked', picked.has(item.screen.id));
+  }
+  function pickScreen(id, add = false) {
+    if (!id) { if (!picked.size) return; picked.clear(); }
+    else if (add) { picked.has(id) ? picked.delete(id) : picked.add(id); }
+    else { picked.clear(); picked.add(id); }
+    exported = null;
+    if (picked.size && selection) select(null);
+    if (picked.size && tab !== 'inspect') setTab('inspect');
+    markPicked();
+    render();
+  }
+  function pickAll() {
+    for (const id of screens.keys()) picked.add(id);
+    exported = null;
+    if (selection) select(null);
+    markPicked();
+    render();
+  }
+  function renderExport() {
+    const items = [...picked].map(id => screens.get(id)).filter(Boolean);
+    // The same page in two rows (desktop and phone) is named with its row
+    const named = item => {
+      const base = screenName(item);
+      const twins = [...screens.values()].filter(o => screenName(o) === base).length > 1;
+      return twins && item.flow.title ? `${base} (${item.flow.title})` : base;
+    };
+    const raster = exportPrefs.format !== 'svg';
+    const first = items[0];
+    const tall = first ? Math.round(first.h) : 0;
+    const size = first ? `${first.dev.width * (raster ? exportPrefs.scale : 1)} × ${(first.whole ? tall : first.dev.height) * (raster ? exportPrefs.scale : 1)} px` : '';
+    const seg = (name, value, label) => `<button class="seg${exportPrefs[name] === value ? ' on' : ''}" data-${name}="${value}">${label}</button>`;
+    details.innerHTML = `
+      <div class="section">
+        <h3>Export</h3>
+        <p class="export-what"><strong>${items.length}</strong> ${items.length === 1 ? 'screen' : 'screens'}: ${esc(items.slice(0, 4).map(named).join(', '))}${items.length > 4 ? `, and ${items.length - 4} more` : ''}</p>
+        <div class="field-label">Format</div>
+        <div class="segs">${seg('format', 'png', 'PNG')}${seg('format', 'jpeg', 'JPEG')}${seg('format', 'svg', 'SVG')}</div>
+        ${raster ? `<div class="field-label">Size</div>
+        <div class="segs">${[1, 2, 3, 4].map(n => seg('scale', n, `${n}x`)).join('')}</div>` : '<p class="hint">Vector: text stays text and shapes stay shapes, with the page\'s fonts and images in the file.</p>'}
+        ${first ? `<p class="hint">${esc(named(first))}: ${size}${items.length > 1 ? ', the others to their own sizes' : ''}</p>` : ''}
+        <button class="primary export-go" id="exportGo">Export ${items.length === 1 ? 'screen' : `${items.length} screens`}</button>
+        <p class="hint">Saved in your project's <code>${esc(config.exportDir || 'design-exports')}/</code> folder, named by screen${raster ? ' and size' : ''}.</p>
+      </div>
+      ${exported ? `<div class="section"><h3>Exported</h3><ul class="exported">${exported.results.map(r => r.error
+        ? `<li class="failed">${esc(r.id)}: ${esc(r.error)}</li>`
+        : `<li><a href="/__dic/exports/${encodeURIComponent(r.file.split('/').pop())}" target="_blank" rel="noopener">${esc(r.file.split('/').pop())}</a><span>${Math.max(1, Math.round(r.bytes / 1024))} KB</span></li>`).join('')}</ul></div>` : ''}
+      <div class="section"><p class="hint">Click a screen's name to pick it, ⇧-click to add more, ⌘A for every screen.</p></div>`;
+    details.hidden = false;
+    empty.hidden = true;
+    details.querySelectorAll('[data-format]').forEach(b => b.addEventListener('click', () => { exportPrefs.format = b.dataset.format; savePrefs(); renderExport(); }));
+    details.querySelectorAll('[data-scale]').forEach(b => b.addEventListener('click', () => { exportPrefs.scale = Number(b.dataset.scale); savePrefs(); renderExport(); }));
+    $('exportGo').addEventListener('click', async e => {
+      const button = e.currentTarget;
+      button.disabled = true;
+      button.textContent = items.length > 1 ? `Exporting ${items.length} screens…` : 'Exporting…';
+      try {
+        exported = await call('POST', '/__dic/api/export', { ids: items.map(i => i.screen.id), format: exportPrefs.format, scale: exportPrefs.scale });
+        const ok = exported.results.filter(r => !r.error).length;
+        toast(ok ? `Exported ${ok} ${ok === 1 ? 'file' : 'files'} to ${exported.dir}/` : 'Nothing could be exported; see the notes', 3600);
+      } catch (err) {
+        toast(err.message, 4200);
+      }
+      if (picked.size) renderExport();
+    });
+  }
+  const savePrefs = () => { try { localStorage.setItem(EXPORT_KEY, JSON.stringify(exportPrefs)); } catch { /* fine */ } };
 
   // ── Editing: the inspector's fields, each edit a proposed code change ─────
   const screenName = item => item ? `${item.screen.title || item.screen.id}${item.screen.state ? ` · ${item.screen.state}` : ''}` : '';

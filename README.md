@@ -23,6 +23,8 @@ through a flow) stay where they are.
   and the code's order or margins follow.
 - **Review before it lands.** Every edit previews on the screens at once and waits in
   the Changes list as a small diff. Apply them together, or discard any.
+- **Export it.** Pick screens and save them as PNG or JPEG (1x to 4x) or as vector SVG,
+  into the project, for documentation that lives with the code.
 - **Interact.** Switch modes to use the app in place.
 
 ## How it works
@@ -150,6 +152,25 @@ that screen (`<TextLink label={t('allMountains')} />`) and edits it there.
 - Placeholders like `{amount}` must stay in the text: the app fills them in.
 - Words that come from data, like a mountain's name, say so and can't be edited here.
 
+### Exporting screens
+
+Click a screen's name above its frame to pick it (⇧-click to add more, ⌘A for every
+screen), then choose a format in the inspector and press **Export**.
+
+- **PNG** or **JPEG**, at **1x**, **2x**, **3x** or **4x**: a 390-wide screen at 3x is
+  1170 pixels wide.
+- **SVG** is vector: text stays text and boxes stay shapes, with the page's images and
+  the fonts its text uses embedded, so it looks the same wherever it's opened.
+- Each screen is drawn on its own in a hidden Chrome, stepped into its state as on the
+  canvas, with the config's saved data. A site's pages are drawn whole.
+- Files go in the project's `design-exports/` folder (`exportDir` in a config names
+  another), named by screen and size: `menu@2x.png`, `menu.svg`. Exporting again
+  replaces them, so git keeps their history. The inspector lists what was saved.
+
+Exporting needs Chrome, Chromium, Edge or Brave installed; `CHROME_PATH` points to one
+somewhere else. A state that can't be reached (its step finds nothing to press) is
+named in the list rather than exported.
+
 ### Moving with the keyboard
 
 The arrow keys nudge the selection like in a design tool: 1px, or 10px with ⇧. In a
@@ -226,6 +247,7 @@ found.
 | `url` | Where your app's dev server runs |
 | `start` | The command that runs it, from the project's folder; the button runs it when nothing answers at `url` |
 | `adapter` | Which adapter maps and edits code (default `"react"`); `false` for none |
+| `exportDir` | Where exported screens are saved (default `design-exports`) |
 | `tokens` | Where your design tokens are, to snap edits to (see below) |
 | `strings` | Where your app's words are kept, if it has a strings file (see below) |
 | `device` | The size of each screen's frame, in CSS pixels (default 390 × 844) |

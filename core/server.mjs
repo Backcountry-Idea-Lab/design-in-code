@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { createQueue } from './queue.mjs';
 import { createResolver } from './sourcemaps.mjs';
 import { createStatic } from './static.mjs';
+import { exportScreens } from './export.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TYPES = {
@@ -97,6 +98,39 @@ export async function startServer({ config, root, port }) {
       } catch (err) {
         return json(res, 422, { error: err.message });
       }
+    }
+    // Exporting screens as PNG, JPEG or SVG files, into the project
+    if (path === 'api/export' && req.method === 'POST') {
+      try {
+        const { ids, format, scale } = await readBody(req);
+        const device = { width: 390, height: 844, ...(config.device || {}) };
+        const all = [];
+        (config.flows || [{ screens: config.screens || [] }]).forEach((flow, f) => (flow.screens || []).forEach((screen, i) => all.push({
+          screen: { ...screen, id: screen.id || `${f}-${i}` },
+          dev: { ...device, ...(flow.device || {}), ...(screen.device || {}) },
+          whole: screen.fullPage ?? flow.fullPage ?? config.fullPage ?? false,
+        })));
+        const chosen = all.filter(s => (ids || []).includes(s.screen.id));
+        if (!chosen.length) return json(res, 422, { error: 'Select one or more screens to export.' });
+        return json(res, 200, await exportScreens({ origin: `http://localhost:${port}`, root, config, screens: chosen, format, scale }));
+      } catch (err) {
+        return json(res, 422, { error: err.message });
+      }
+    }
+    // An exported file, to open from the canvas
+    if (path.startsWith('exports/') && req.method === 'GET') {
+      const dir = join(root, config.exportDir || 'design-exports');
+      const file = join(dir, decodeURIComponent(path.slice('exports/'.length)));
+      if (!file.startsWith(dir)) { res.writeHead(403).end(); return; }
+      try {
+        const body = await readFile(file);
+        const type = { '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml' }[extname(file)] || 'application/octet-stream';
+        res.writeHead(200, { 'content-type': type, 'cache-control': 'no-store' });
+        res.end(body);
+      } catch {
+        res.writeHead(404).end('Not found');
+      }
+      return;
     }
     // Live reload for a served site: each change to its files, as it happens
     if (path === 'events') {

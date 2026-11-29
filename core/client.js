@@ -3,10 +3,16 @@
 // what was selected. Framework-neutral: it reads the data-dic attribute an adapter adds.
 (function () {
   'use strict';
-  if (window.parent === window || !window.frameElement) return;
-  const frame = window.frameElement;
-  const frameId = frame.dataset.frameId;
-  const dic = window.parent.__dic;
+  // Exporting: a hidden browser opens one screen on its own to draw it. The page steps
+  // into the screen's state as on the canvas, and says when it's ready
+  const exporting = window.__dicExport;
+  if (!exporting && (window.parent === window || !window.frameElement)) return;
+  const frameId = exporting ? exporting.screen.id : window.frameElement.dataset.frameId;
+  const dic = exporting ? {
+    mode: 'interact', config: exporting.config, screen: () => exporting.screen,
+    status: (id, s) => { window.__dicExportStatus = s; },
+    select() {}, zoomFromFrame() {}, key: () => false, move() {}, editText() {}, height() {}, isWhole: () => false, panFromFrame() {},
+  } : window.parent.__dic;
   if (!dic || !frameId) return;
 
   const ATTR = 'data-dic';
@@ -298,12 +304,17 @@
     return chain;
   };
   let adapterTags = null;
-  let labelling = false, relabel = false;
-  async function tagFromReact() {
-    if (labelling) { relabel = true; return; }
+  // One labelling at a time; asking during one waits for it, then labels what's new
+  let labelling = null, relabel = false;
+  function tagFromReact() {
+    if (labelling) { relabel = true; return labelling.then(() => (relabel ? tagFromReact() : undefined)); }
+    labelling = labelOnce().finally(() => { labelling = null; });
+    return labelling;
+  }
+  async function labelOnce() {
+    relabel = false;
     if (adapterTags === null) adapterTags = !!document.querySelector(`[${ATTR}]:not([data-dic-auto])`);
     if (adapterTags || !document.body) return;
-    labelling = true;
     try {
       const els = [...document.body.querySelectorAll('*')].filter(el => !el.hasAttribute('data-dic-seen') && !el.closest('[data-dic-layer]'));
       if (!els.length) return;
@@ -337,9 +348,6 @@
       }
     } catch {
       // Labels are a help, not a must: the screen works without them
-    } finally {
-      labelling = false;
-      if (relabel) { relabel = false; tagFromReact(); }
     }
   }
   let labelTimer = null;
@@ -540,7 +548,7 @@
           // click: the element that reads this text; press: the first that matches a CSS selector
           const find = () => (step.click ? byText(step.click) : document.querySelector(step.press));
           let el = null;
-          for (let t = 0; t < 20 && !el; t++) { el = find(); if (!el) await sleep(250); }
+          for (let t = 0; t < 60 && !el; t++) { el = find(); if (!el) await sleep(250); }
           if (!el) throw new Error(step.click ? `nothing reads “${step.click}”` : `nothing matches ${step.press}`);
           press(el);
         } else if (step.type != null) {
