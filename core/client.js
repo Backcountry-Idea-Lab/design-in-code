@@ -379,12 +379,32 @@
   window.addEventListener('pointerleave', () => { hovered = null; }, true);
   document.addEventListener('mouseleave', () => { hovered = null; });
 
-  // Pinch and ctrl-scroll zoom the canvas, not the page
+  // Pinch and ctrl-scroll zoom the canvas, not the page; a whole-page frame has nothing
+  // to scroll, so scrolling over it pans the canvas
   window.addEventListener('wheel', e => {
-    if (!e.ctrlKey && !e.metaKey) return;
-    e.preventDefault();
-    dic.zoomFromFrame(frameId, e.clientX, e.clientY, e.deltaY);
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      dic.zoomFromFrame(frameId, e.clientX, e.clientY, e.deltaY);
+    } else if (dic.isWhole && dic.isWhole(frameId)) {
+      e.preventDefault();
+      dic.panFromFrame(e.deltaX, e.deltaY);
+    }
   }, { passive: false, capture: true });
+
+  // A whole-page frame is told how tall the page is, and again whenever that changes
+  let lastHeight = 0, heightTimer = null;
+  const reportHeight = () => {
+    clearTimeout(heightTimer);
+    heightTimer = setTimeout(() => {
+      const h = Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0);
+      if (h && Math.abs(h - lastHeight) > 1) { lastHeight = h; dic.height && dic.height(frameId, h); }
+    }, 120);
+  };
+  if (window.ResizeObserver) {
+    const watchBody = () => { if (document.body) new ResizeObserver(reportHeight).observe(document.body); else setTimeout(watchBody, 50); };
+    watchBody();
+  }
+  window.addEventListener('load', reportHeight);
 
   window.addEventListener('keydown', e => {
     const typing = e.target && (e.target.isContentEditable || /^(input|textarea|select)$/i.test(e.target.tagName));

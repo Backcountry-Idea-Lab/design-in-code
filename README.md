@@ -185,8 +185,11 @@ Without a config, the canvas works out:
 
 A site of HTML pages with no `package.json` is served by the canvas itself, from the
 folder holding its `index.html`, and reloads when a file changes. Each page shows twice:
-a desktop row (1280 × 800) and a phone row (390 × 844), in the order the home page's
-links name them.
+a desktop row (1280 wide) and a phone row (390 wide), in the order the home page's
+links name them. Each frame is as tall as its whole page, so nothing below the fold is
+hidden, and it follows the page when its height changes; scrolling over a frame pans the
+canvas. `"fullPage": false` in a config (or on a flow or screen) keeps frames at screen
+height, as app screens are; `true` makes an app's screens whole too.
 
 A config adds what can't be worked out, or says otherwise: key states, your own flows,
 saved data a screen needs to show (to skip onboarding, say), design tokens and a strings

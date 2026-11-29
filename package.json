@@ -1,6 +1,6 @@
 {
   "name": "design-in-code",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "A live design canvas of every screen in your app, mapped back to the code that makes it",
   "license": "MIT",
   "type": "module",

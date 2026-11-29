@@ -92,13 +92,14 @@
   arrows.innerHTML = '<defs><marker id="head" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1l8 4-8 4" fill="none" stroke="currentColor" stroke-width="1.5"/></marker></defs>';
   world.appendChild(arrows);
 
-  let y = 0, width = 0;
-  const arrowPaths = [];
+  // Rows and their frames. Where things sit comes from relayout(), which runs again
+  // whenever a whole-page frame learns how tall its page is
+  const rows = [];
+  let width = 0, height = 0;
   flows.forEach((flow, f) => {
     const title = document.createElement('div');
     title.className = 'flow-title';
     title.style.left = '0px';
-    title.style.top = `${y}px`;
     title.textContent = flow.title || `Flow ${f + 1}`;
     if (flow.description) {
       const small = document.createElement('small');
@@ -106,28 +107,56 @@
       title.appendChild(small);
     }
     world.appendChild(title);
-    const top = y + TITLE_ROOM;
+    const row = { flow, title, items: [] };
     // Each screen's frame is its own size: a flow's device, or the screen's own
-    let x = 0, tallest = 0;
+    let x = 0;
     (flow.screens || []).forEach((screen, i) => {
       const dev = { ...device, ...(flow.device || {}), ...(screen.device || {}) };
       const id = screen.id || `${f}-${i}`;
       if (screens.has(id)) console.warn(`design-in-code: two screens share the id "${id}"`);
-      screens.set(id, { screen: { ...screen, id }, flow, x, y: top, dev });
-      if (i > 0 && flow.connected !== false) {
-        const ax = x - FRAME_GAP + 14, bx = x - 14, ay = top + HEAD + Math.min(dev.height, 844) / 2;
-        arrowPaths.push(`<path d="M${ax} ${ay}H${bx}" marker-end="url(#head)"/>`);
-      }
+      // A whole-page frame is as tall as its page, so nothing is hidden below the fold
+      const whole = screen.fullPage ?? flow.fullPage ?? config.fullPage ?? false;
+      const item = { screen: { ...screen, id }, flow, x, y: 0, dev, whole, h: dev.height, grows: 0 };
+      screens.set(id, item);
+      row.items.push(item);
       x += dev.width + FRAME_GAP;
-      tallest = Math.max(tallest, dev.height);
     });
     width = Math.max(width, x - FRAME_GAP);
-    y = top + HEAD + tallest + FLOW_GAP;
+    rows.push(row);
   });
-  const height = y - FLOW_GAP;
-  arrows.setAttribute('width', width);
-  arrows.setAttribute('height', height);
-  arrows.insertAdjacentHTML('beforeend', arrowPaths.join(''));
+  function relayout() {
+    let y = 0;
+    const paths = [];
+    for (const row of rows) {
+      row.title.style.top = `${y}px`;
+      const top = y + TITLE_ROOM;
+      let tallest = 0;
+      row.items.forEach((item, i) => {
+        item.y = top;
+        if (item.el) {
+          item.el.style.top = `${top}px`;
+          item.el.querySelector('.frame-body').style.height = `${item.h}px`;
+          item.iframe.height = String(item.h);
+          item.iframe.style.height = `${item.h}px`;
+        }
+        if (i > 0 && row.flow.connected !== false) {
+          const ax = item.x - FRAME_GAP + 14, bx = item.x - 14, ay = top + HEAD + Math.min(item.dev.height, 844) / 2;
+          paths.push(`<path d="M${ax} ${ay}H${bx}" marker-end="url(#head)"/>`);
+        }
+        tallest = Math.max(tallest, item.h);
+      });
+      y = top + HEAD + tallest + FLOW_GAP;
+    }
+    height = Math.max(0, y - FLOW_GAP);
+    arrows.setAttribute('width', width);
+    arrows.setAttribute('height', height);
+    arrows.querySelectorAll('path[marker-end]').forEach(p => p.remove());
+    arrows.insertAdjacentHTML('beforeend', paths.join(''));
+    world.style.width = `${width}px`;
+    world.style.height = `${height}px`;
+  }
+  let relayoutTimer = null;
+  const relayoutSoon = () => { clearTimeout(relayoutTimer); relayoutTimer = setTimeout(relayout, 60); };
 
   const RELOAD = '<svg viewBox="0 0 16 16"><path d="M13 8a5 5 0 11-1.5-3.6M13 2.5v3h-3"/></svg>';
   const OPEN = '<svg viewBox="0 0 16 16"><path d="M9 3h4v4M13 3L7.5 8.5M11 9.5V13H3V5h3.5"/></svg>';
@@ -147,8 +176,8 @@
         <a class="icon" target="_blank" rel="noopener" title="Open this screen on its own" aria-label="Open on its own">${OPEN}</a>
         <button class="icon reload" title="Reload this screen" aria-label="Reload this screen">${RELOAD}</button>
       </div>
-      <div class="frame-body${item.dev.width > 700 ? ' wide' : ''}" style="width:${item.dev.width}px;height:${item.dev.height}px">
-        <iframe width="${item.dev.width}" height="${item.dev.height}" title=""></iframe>
+      <div class="frame-body${item.dev.width > 700 ? ' wide' : ''}" style="width:${item.dev.width}px;height:${item.h}px">
+        <iframe width="${item.dev.width}" height="${item.h}" title=""${item.whole ? ' scrolling="no"' : ''}></iframe>
         <div class="frame-note"></div>
       </div>`;
     el.querySelector('.frame-name').textContent = screen.title || screen.id;
@@ -161,11 +190,11 @@
     world.appendChild(el);
     Object.assign(item, { el, iframe });
   }
-  world.style.width = `${width}px`;
-  world.style.height = `${height}px`;
+  relayout();
 
   // Screens load a few at a time so the dev server isn't asked for everything at once
   const load = item => {
+    item.grows = 0;
     setStatus(item.screen.id, 'loading');
     item.iframe.src = 'about:blank';
     // A timer, not a frame callback: a background tab draws no frames
@@ -200,6 +229,24 @@
   window.__dic = {
     get mode() { return mode; },
     config,
+    // A whole-page frame's page is this tall: the frame grows (or shrinks) to it. A page
+    // that keeps growing as its frame does (sized to the screen's height) stops after a
+    // few rounds, at the height it had
+    height(id, h) {
+      const item = screens.get(id);
+      if (!item?.whole) return;
+      const next = Math.max(item.dev.height, Math.min(Math.ceil(h), 30000));
+      if (Math.abs(next - item.h) < 2) return;
+      if (next > item.h && ++item.grows > 3) return;
+      item.h = next;
+      relayoutSoon();
+    },
+    isWhole: id => !!screens.get(id)?.whole,
+    // Scrolling over a whole-page frame pans the canvas: the frame has nothing to scroll
+    panFromFrame(dx, dy) {
+      view = { ...view, x: view.x - dx, y: view.y - dy };
+      apply();
+    },
     screen: id => screens.get(id)?.screen,
     status: setStatus,
     select: info => select(info),

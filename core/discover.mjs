@@ -142,6 +142,8 @@ async function discoverStatic(root) {
     name,
     serve: path.relative(root, dir).split(path.sep).join('/') || '.',
     adapter: 'html',
+    // A site's pages show whole: everything a person would scroll to
+    fullPage: true,
     flows: [
       { title: 'Desktop', connected: false, device: DEVICES.desktop, screens: screensFor('desktop') },
       { title: 'Phone', connected: false, device: DEVICES.phone, screens: screensFor('phone') },
