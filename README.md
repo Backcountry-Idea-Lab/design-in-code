@@ -7,8 +7,8 @@ The screens aren't pictures. Each one is your app, running, so when you change t
 every screen updates within a second or two, and states (an open sheet, a step part-way
 through a flow) stay where they are.
 
-- **No setup.** In a React app, the canvas finds the screens itself and maps what you
-  select to your code with nothing added to the project.
+- **No setup.** In a React app or a site of HTML pages, the canvas finds the screens
+  itself and maps what you select to your code with nothing added to the project.
 - **Every screen, every key state.** An optional config adds states, each stepped into
   from a screen: tap this, type that.
 - **Laid out as flows.** First launch, the main journey, settings: each a row, in order.
@@ -44,6 +44,7 @@ Design in code has a **core** that works for any project that runs in a browser,
 | Adapter | Covers | Status |
 | --- | --- | --- |
 | React | React Native / Expo (web preview), React for the web; React 18 and 19 | Expo tested; React web expected to work, not yet tested |
+| HTML | Sites written as HTML files with CSS in `<style>` blocks, no build step | Tested |
 
 A project with no adapter still gets the live canvas, its flows and its states;
 selecting an element just can't name its source line or edit it yet.
@@ -51,10 +52,11 @@ selecting an element just can't name its source line or edit it yet.
 ## Install the button
 
 Design in code is also a Claude Code plugin. Installed, it puts a **Design canvas**
-button above the message box in any project with a React app in it: press it to start
-the canvas and, if it isn't running, the app, and open the canvas in Chrome (or your
-default browser, without Chrome). Nothing needs setting up first. Elsewhere it shows
-nothing.
+button above the message box in any project with a React app or a site of HTML pages
+in it: press it to start the canvas and, if it isn't running, the app, and open the
+canvas in Chrome (or your default browser, without Chrome). Nothing needs setting up
+first. A folder with several projects gets a button for each (**Canvas: Coaching
+site**); elsewhere it shows nothing.
 
 In Claude Code in a terminal, at its prompt:
 
@@ -180,6 +182,11 @@ Without a config, the canvas works out:
   following links (`<a href>`) only: the canvas never presses buttons to explore, since
   a button can do something real.
 - **The flows**: one row per top-level part of the address.
+
+A site of HTML pages with no `package.json` is served by the canvas itself, from the
+folder holding its `index.html`, and reloads when a file changes. Each page shows twice:
+a desktop row (1280 × 800) and a phone row (390 × 844), in the order the home page's
+links name them.
 
 A config adds what can't be worked out, or says otherwise: key states, your own flows,
 saved data a screen needs to show (to skip onboarding, say), design tokens and a strings
@@ -319,6 +326,26 @@ export default ({ mode }) => ({
 
 Plugin options: `root`, the folder paths are written from (default: the project's), and
 `reactNative`, `true` or `false` to force how components are tagged (default: per file).
+
+## HTML
+
+For sites written as HTML files with their CSS in `<style>` blocks. The canvas labels
+each element as it serves the page, so the files stay as they are.
+
+- **Edits go to** lists the CSS rules that style the selection, as the page holds them
+  (`.hero .btn`, `.btn`, a rule inside `@media (max-width: 560px)` when the frame is that
+  narrow), and **This element only**, its `style` attribute. A rule with a class is
+  picked unless you choose another.
+- **On every page with the same rule** (on unless you turn it off) makes the change on
+  each page whose copy of that rule says the same as this one, and Changes names those
+  pages. Pages whose rule differs are left alone.
+- **Tokens** are the CSS variables on `:root`: colours become colour chips, lengths
+  join the spacing list, and picking one writes `var(--ink)`.
+- **Text** edits the words in the HTML, escaping `<`, `>` and `&`. **Moving** reorders
+  elements that sit side by side in the page.
+
+The HTML adapter's config keys: `serve`, the folder to serve the pages from (found when
+there's no config), and `adapter: "html"`.
 
 ## Writing an adapter
 

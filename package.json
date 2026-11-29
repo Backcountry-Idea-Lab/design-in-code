@@ -1,6 +1,6 @@
 {
   "name": "design-in-code",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "A live design canvas of every screen in your app, mapped back to the code that makes it",
   "license": "MIT",
   "type": "module",
@@ -36,6 +36,8 @@
   ],
   "dependencies": {
     "@babel/parser": "^7.29.15",
+    "parse5": "^7.3.0",
+    "postcss": "^8.5.34",
     "source-map-js": "^1.2.4"
   }
 }

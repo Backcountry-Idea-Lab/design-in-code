@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 
 import { createQueue } from './queue.mjs';
 import { createResolver } from './sourcemaps.mjs';
+import { createStatic } from './static.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TYPES = {
@@ -42,8 +43,8 @@ async function api(req, res, path, { root, config, adapter, queue }) {
   try {
     if (path === 'api/tokens' && req.method === 'GET') return json(res, 200, (await adapter.tokens(root, config)) ?? {});
     if (path === 'api/inspect' && req.method === 'POST') {
-      const { source, chain, text } = await readBody(req);
-      return json(res, 200, await adapter.inspect(root, source, config, { chain, text }));
+      const { source, chain, text, rules } = await readBody(req);
+      return json(res, 200, await adapter.inspect(root, source, config, { chain, text, rules }));
     }
     if (path === 'api/queue' && req.method === 'GET') return json(res, 200, queue.list());
     if (path === 'api/queue' && req.method === 'POST') {
@@ -65,7 +66,9 @@ async function api(req, res, path, { root, config, adapter, queue }) {
 }
 
 export async function startServer({ config, root, port }) {
-  const target = new URL(config.url);
+  // A site with no dev server is served from its folder; anything else is proxied
+  const site = config.serve ? createStatic({ root, dir: config.serve }) : null;
+  const target = site ? null : new URL(config.url);
   const adapterName = config.adapter ?? 'react';
   let adapter = null, queue = null;
   if (adapterName && /^[a-z0-9-]+$/.test(adapterName)) {
@@ -77,7 +80,7 @@ export async function startServer({ config, root, port }) {
     }
   }
 
-  const resolve = createResolver({ root, target: config.url });
+  const resolve = site ? async frames => frames.map(() => null) : createResolver({ root, target: config.url });
 
   const serveOwn = async (req, res) => {
     const path = new URL(req.url, 'http://x').pathname.replace(/^\/__dic\/?/, '');
@@ -94,6 +97,17 @@ export async function startServer({ config, root, port }) {
       } catch (err) {
         return json(res, 422, { error: err.message });
       }
+    }
+    // Live reload for a served site: each change to its files, as it happens
+    if (path === 'events') {
+      if (!site) { res.writeHead(204).end(); return; }
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
+      res.write(': connected\n\n');
+      const send = files => res.write(`data: ${JSON.stringify(files)}\n\n`);
+      site.changes.on('change', send);
+      const ping = setInterval(() => res.write(': ping\n\n'), 25000);
+      req.on('close', () => { site.changes.off('change', send); clearInterval(ping); });
+      return;
     }
     if (path.startsWith('api/')) return api(req, res, path, { root, config, adapter, queue });
     const file = path === '' ? 'canvas/index.html' : path === 'client.js' ? 'client.js' : `canvas/${path}`;
@@ -150,11 +164,13 @@ export async function startServer({ config, root, port }) {
 
   const server = createServer((req, res) => {
     if (req.url.startsWith('/__dic')) serveOwn(req, res);
+    else if (site) site.serve(req, res, CLIENT_TAG);
     else proxy(req, res);
   });
 
   // Live reload and fast refresh run over websockets: pass them straight through
   server.on('upgrade', (req, socket, head) => {
+    if (site) { socket.destroy(); return; }
     const upstream = connect(Number(target.port || 80), target.hostname, () => {
       const lines = [`${req.method} ${req.url} HTTP/${req.httpVersion}`];
       for (let i = 0; i < req.rawHeaders.length; i += 2) {

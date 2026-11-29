@@ -107,18 +107,22 @@
     }
     world.appendChild(title);
     const top = y + TITLE_ROOM;
+    // Each screen's frame is its own size: a flow's device, or the screen's own
+    let x = 0, tallest = 0;
     (flow.screens || []).forEach((screen, i) => {
-      const x = i * (device.width + FRAME_GAP);
+      const dev = { ...device, ...(flow.device || {}), ...(screen.device || {}) };
       const id = screen.id || `${f}-${i}`;
       if (screens.has(id)) console.warn(`design-in-code: two screens share the id "${id}"`);
-      screens.set(id, { screen: { ...screen, id }, flow, x, y: top });
+      screens.set(id, { screen: { ...screen, id }, flow, x, y: top, dev });
       if (i > 0 && flow.connected !== false) {
-        const ax = x - FRAME_GAP + 14, bx = x - 14, ay = top + HEAD + device.height / 2;
+        const ax = x - FRAME_GAP + 14, bx = x - 14, ay = top + HEAD + Math.min(dev.height, 844) / 2;
         arrowPaths.push(`<path d="M${ax} ${ay}H${bx}" marker-end="url(#head)"/>`);
       }
-      width = Math.max(width, x + device.width);
+      x += dev.width + FRAME_GAP;
+      tallest = Math.max(tallest, dev.height);
     });
-    y = top + HEAD + device.height + FLOW_GAP;
+    width = Math.max(width, x - FRAME_GAP);
+    y = top + HEAD + tallest + FLOW_GAP;
   });
   const height = y - FLOW_GAP;
   arrows.setAttribute('width', width);
@@ -133,7 +137,7 @@
     el.className = 'frame';
     el.style.left = `${item.x}px`;
     el.style.top = `${item.y}px`;
-    el.style.width = `${device.width}px`;
+    el.style.width = `${item.dev.width}px`;
     el.innerHTML = `
       <div class="frame-head">
         <span class="status loading" title="Loading"></span>
@@ -143,8 +147,8 @@
         <a class="icon" target="_blank" rel="noopener" title="Open this screen on its own" aria-label="Open on its own">${OPEN}</a>
         <button class="icon reload" title="Reload this screen" aria-label="Reload this screen">${RELOAD}</button>
       </div>
-      <div class="frame-body" style="width:${device.width}px;height:${device.height}px">
-        <iframe width="${device.width}" height="${device.height}" title=""></iframe>
+      <div class="frame-body${item.dev.width > 700 ? ' wide' : ''}" style="width:${item.dev.width}px;height:${item.dev.height}px">
+        <iframe width="${item.dev.width}" height="${item.dev.height}" title=""></iframe>
         <div class="frame-note"></div>
       </div>`;
     el.querySelector('.frame-name').textContent = screen.title || screen.id;
@@ -195,13 +199,14 @@
 
   window.__dic = {
     get mode() { return mode; },
+    config,
     screen: id => screens.get(id)?.screen,
     status: setStatus,
     select: info => select(info),
     zoomFromFrame(id, cx, cy, deltaY) {
       const r = screens.get(id).iframe.getBoundingClientRect();
       const c = canvas.getBoundingClientRect();
-      const scale = r.width / device.width;
+      const scale = r.width / screens.get(id).dev.width;
       zoomAt(r.left - c.left + cx * scale, r.top - c.top + cy * scale, Math.exp(-deltaY * 0.01));
     },
     key: (key, e) => onKey(key, e),
@@ -237,6 +242,17 @@
       return null;
     },
   };
+
+  // A served site's files changed: every screen reloads (one connection for them all,
+  // since a browser keeps only a few open to one address)
+  if (config.serve && window.EventSource) {
+    const events = new EventSource('/__dic/events');
+    events.onmessage = () => {
+      for (const item of screens.values()) {
+        try { item.iframe.contentWindow.location.reload(); } catch { load(item); }
+      }
+    };
+  }
 
   // ── View: pan and zoom ────────────────────────────────────────────────────
   const apply = () => {
@@ -442,8 +458,18 @@
   const COLOR_PROPS = ['color', 'backgroundColor'];
   const px = v => (typeof v === 'number' ? `${v}px` : v);
 
+  // A token is written as the code names it: space.gutter in React, var(--ink) in CSS
+  const cssTokens = () => tokens?.format === 'css';
+  const tokenRef = (group, key) => (cssTokens() ? `var(--${key})` : `${tokens.names[group]}.${key}`);
+  const isTokenText = text => /^[A-Za-z_$][\w$]*\.[\w$]+$/.test(text) || /^var\(--[\w-]+\)$/.test(text);
   const tokenValue = token => {
     if (!tokens) return undefined;
+    if (cssTokens()) {
+      const key = String(token).match(/^var\(--([\w-]+)\)$/)?.[1];
+      if (!key) return undefined;
+      for (const group of Object.values(tokens.groups || {})) if (key in group) return group[key];
+      return undefined;
+    }
     const [object, key] = String(token).split('.');
     const group = Object.entries(tokens.names || {}).find(([, name]) => name === object)?.[0];
     return group ? tokens.groups[group]?.[key] : undefined;
@@ -453,6 +479,7 @@
   // What a change looks like before it's in the code: CSS on the elements it touches
   function cssFor(edit) {
     if (edit.kind === 'style') {
+      if ('token' in edit.value && cssTokens()) return { [edit.prop]: edit.value.token };
       const v = valueOf(edit.value);
       if (v == null) return null;
       return { [edit.prop]: COLOR_PROPS.includes(edit.prop) ? v : px(v) };
@@ -520,9 +547,10 @@
     const layer = info.layers.find(l => l.ref === target || (target === 'inline' && l.kind === 'inline'));
     const code = layer?.props?.[prop];
     if (code != null) {
-      if (Number.isFinite(Number(code))) return Number(code);
+      if (Number.isFinite(parseFloat(code)) && /^-?[\d.]+(px)?$/.test(code.trim())) return parseFloat(code);
       const t = tokenValue(code);
       if (typeof t === 'number') return t;
+      if (typeof t === 'string' && Number.isFinite(parseFloat(t))) return parseFloat(t);
     }
     const live = parseFloat(s.styles[prop]);
     return Number.isFinite(live) ? live : 0;
@@ -535,7 +563,7 @@
     const target = info.target;
     if (!nudge || nudge.s.source !== s.source || nudge.target !== target) {
       await flushNudge();
-      nudge = { s, target, changed: new Set(), values: {
+      nudge = { s, target, allPages: info.allPages ?? true, changed: new Set(), values: {
         marginTop: startValue(s, info, target, 'marginTop'),
         marginLeft: startValue(s, info, target, 'marginLeft'),
       } };
@@ -558,7 +586,7 @@
     const made = [];
     for (const prop of n.changed) {
       try {
-        made.push(await propose({ kind: 'style', source: n.s.source, target: n.target, prop, value: { number: n.values[prop] } },
+        made.push(await propose({ kind: 'style', source: n.s.source, target: n.target, allPages: n.allPages, prop, value: { number: n.values[prop] } },
           { screen: screenName(screens.get(n.s.frameId)) }, { quiet: true }));
       } catch (err) { toast(err.message, 4200); }
     }
@@ -584,7 +612,10 @@
     const isColor = COLOR_PROPS.includes(prop);
     const group = isColor ? 'color' : prop === 'borderRadius' && tokens?.names?.radius ? 'radius' : 'space';
     const object = tokens?.names?.[group];
-    if (object) {
+    if (object && cssTokens()) {
+      const key = text.replace(/^var\(--([\w-]+)\)$/, '$1').replace(/^--/, '');
+      if (tokens.groups[group] && key in tokens.groups[group]) return { token: `var(--${key})` };
+    } else if (object) {
       const key = text.startsWith(`${object}.`) ? text.slice(object.length + 1) : text;
       if (tokens.groups[group] && key in tokens.groups[group]) return { token: `${object}.${key}` };
     }
@@ -598,7 +629,8 @@
   const inspectFor = s => {
     const key = `${s.source}|${s.chain.join(',')}`;
     if (!inspected.has(key)) {
-      const asked = call('POST', '/__dic/api/inspect', { source: s.source, chain: s.chain, text: s.fullText });
+      const rules = config.adapter === 'html' ? clientOf(screens.get(s.frameId))?.rules() : undefined;
+      const asked = call('POST', '/__dic/api/inspect', { source: s.source, chain: s.chain, text: s.fullText, rules });
       asked.catch(() => inspected.delete(key));
       inspected.set(key, asked);
     }
@@ -659,7 +691,7 @@
       const p = pending(prop, tgt);
       if (p) { const v = p.edit.value; return { text: 'token' in v ? v.token : String(v.number ?? v.string), token: 'token' in v }; }
       const code = layerOf(tgt)?.props?.[prop];
-      if (code != null) return { text: code.replace(/^'|'$/g, ''), token: /^[A-Za-z_$][\w$]*\.[\w$]+$/.test(code) };
+      if (code != null) return { text: code.replace(/^'|'$/g, ''), token: isTokenText(code) };
       const live = s.styles[prop];
       if (live == null) return { text: '' };
       if (COLOR_PROPS.includes(prop)) return { text: live, token: false };
@@ -678,16 +710,17 @@
         <div class="color-field"><span class="swatch" style="background:${esc(swatch || 'transparent')}"></span>
         <label class="num wide${v.token ? ' is-token' : ''}"><input data-prop="${prop}" value="${esc(v.text)}" list="dicColor" spellcheck="false" autocomplete="off"></label></div>
         ${tokens?.groups?.color ? `<div class="chips">${Object.entries(tokens.groups.color).map(([k, c]) =>
-          `<button class="chip" data-prop="${prop}" data-token="${esc(tokens.names.color)}.${esc(k)}" title="${esc(c)}"><i style="background:${esc(c)}"></i>${esc(k)}</button>`).join('')}</div>` : ''}`;
+          `<button class="chip" data-prop="${prop}" data-token="${esc(tokenRef('color', k))}" title="${esc(c)}"><i style="background:${esc(c)}"></i>${esc(k)}</button>`).join('')}</div>` : ''}`;
     };
     const textLayer = info.layers.find(l => l.kind === 'token' && l.group === 'text');
-    const targetLabel = t => t.ref === 'inline' ? 'This element only' : `${t.ref} · ${t.uses} ${t.uses === 1 ? 'use' : 'uses'} in this file`;
+    const targetLabel = t => t.label ?? (t.ref === 'inline' ? 'This element only' : `${t.ref} · ${t.uses} ${t.uses === 1 ? 'use' : 'uses'} in this file`);
 
     host.innerHTML = `
       <div class="section">
         <h3>Style</h3>
         <div class="field-label">Edits go to <small>${esc(info.file.split('/').pop())}</small></div>
         <div class="target"><select id="target">${info.targets.map(t => `<option value="${esc(t.ref)}"${t.ref === target ? ' selected' : ''}>${esc(targetLabel(t))}</option>`).join('')}</select></div>
+        ${info.pages > 1 ? `<label class="check"><input type="checkbox" id="allPages" checked> On every page with the same rule</label>` : ''}
         ${textLayer && tokens?.groups?.text ? `
           <div class="field-label">Text style <small>${esc(tokens.file.split('/').pop())}</small></div>
           <select class="select" id="textStyle">${Object.keys(tokens.groups.text).map(k => {
@@ -709,11 +742,12 @@
         ${color('backgroundColor', 'Background')}
         ${s.movable ? '<p class="hint">Drag the selection to move it among its neighbours.</p>' : ''}
       </div>
-      <datalist id="dicSpace">${tokens?.groups?.space ? Object.entries(tokens.groups.space).map(([k, v]) => `<option value="${esc(tokens.names.space)}.${esc(k)}">${esc(v)}</option>`).join('') : ''}</datalist>
-      <datalist id="dicColor">${tokens?.groups?.color ? Object.entries(tokens.groups.color).map(([k, v]) => `<option value="${esc(tokens.names.color)}.${esc(k)}">${esc(v)}</option>`).join('') : ''}</datalist>`;
+      <datalist id="dicSpace">${tokens?.groups?.space ? Object.entries(tokens.groups.space).map(([k, v]) => `<option value="${esc(tokenRef('space', k))}">${esc(v)}</option>`).join('') : ''}</datalist>
+      <datalist id="dicColor">${tokens?.groups?.color ? Object.entries(tokens.groups.color).map(([k, v]) => `<option value="${esc(tokenRef('color', k))}">${esc(v)}</option>`).join('') : ''}</datalist>`;
 
     const meta = () => ({ screen: screenName(screens.get(s.frameId)) });
     const currentTarget = () => $('target').value;
+    const allPages = () => $('allPages')?.checked ?? true;
     host.querySelectorAll('input[data-prop]').forEach(input => {
       const before = input.value;
       const commit = () => {
@@ -724,18 +758,19 @@
           input.value = before;
           return;
         }
-        if (value) propose({ kind: 'style', source: s.source, target: currentTarget(), prop: input.dataset.prop, value }, meta()).then(() => render());
+        if (value) propose({ kind: 'style', source: s.source, target: currentTarget(), allPages: allPages(), prop: input.dataset.prop, value }, meta()).then(() => render());
       };
       input.addEventListener('change', commit);
       input.addEventListener('keydown', e => { if (e.key === 'Enter') input.blur(); if (e.key === 'Escape') { input.value = before; input.blur(); } });
     });
     host.querySelectorAll('.chip').forEach(chip => chip.addEventListener('click', () =>
-      propose({ kind: 'style', source: s.source, target: currentTarget(), prop: chip.dataset.prop, value: { token: chip.dataset.token } }, meta()).then(() => render())));
+      propose({ kind: 'style', source: s.source, target: currentTarget(), allPages: allPages(), prop: chip.dataset.prop, value: { token: chip.dataset.token } }, meta()).then(() => render())));
     $('textStyle')?.addEventListener('change', e => {
       if (e.target.value === textLayer.ref) return;
       propose({ kind: 'textStyle', source: s.source, from: textLayer.ref, to: e.target.value }, meta()).then(() => render());
     });
     $('target').addEventListener('change', () => { info.target = currentTarget(); });
+    $('allPages')?.addEventListener('change', () => { info.allPages = allPages(); });
   }
 
   // ── The review queue ──────────────────────────────────────────────────────

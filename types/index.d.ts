@@ -1,11 +1,18 @@
+export type Project = {
+  /** The project's folder, absolute */
+  dir: string
+  /** What the button calls it, when there's more than one */
+  label: string
+}
+
 export type Canvas = {
-  /** What the session's folder holds: an app set up for the canvas, an app not set up yet, or neither */
-  kind: 'configured' | 'app' | 'none'
-  /** The folder with design-in-code.config.json, when there is one */
-  project: string | null
-  /** What the button is doing */
+  /** The projects the canvas can show, in the session's folder */
+  projects: Project[]
+  /** What the buttons are doing */
   status: 'idle' | 'working'
-  /** A short line beside the button: what's happening, or what went wrong */
+  /** The project being opened */
+  opening: string | null
+  /** A short line beside the buttons: what's happening, or what went wrong */
   message: string | null
 }
 

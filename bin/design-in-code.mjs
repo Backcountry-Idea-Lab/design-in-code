@@ -33,4 +33,5 @@ if (own.flows || own.screens) delete config.crawl;
 
 await startServer({ config, root, port });
 console.log(`design-in-code: ${config.name ?? 'project'} → http://localhost:${port}/__dic/`);
-console.log(`  showing the app at ${config.url}${Object.keys(own).length ? '' : ' (no config: screens found from the project)'}`);
+const what = config.serve ? `the site in ${config.serve}/` : `the app at ${config.url}`;
+console.log(`  showing ${what}${Object.keys(own).length ? '' : ' (no config: screens found from the project)'}`);

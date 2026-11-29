@@ -86,10 +86,79 @@ export function flowsFor(paths) {
   }));
 }
 
+// ── Plain HTML sites: no dev server, no framework ─────────────────────────
+export const DEVICES = {
+  desktop: { width: 1280, height: 800 },
+  phone: { width: 390, height: 844 },
+};
+
+async function htmlFiles(dir, depth = 0, out = []) {
+  if (depth > 3) return out;
+  let entries = [];
+  try { entries = await readdir(dir, { withFileTypes: true }); } catch { return out; }
+  for (const e of entries) {
+    if (e.name.startsWith('.') || e.name === 'node_modules' || e.name === 'dist' || e.name === 'build') continue;
+    const full = path.join(dir, e.name);
+    if (e.isDirectory()) await htmlFiles(full, depth + 1, out);
+    else if (/\.html?$/i.test(e.name)) out.push(full);
+  }
+  return out;
+}
+
+// "who-i-work-with.html" → "Who I work with"
+const pageTitle = file => {
+  const base = path.basename(file).replace(/\.html?$/i, '');
+  if (base === 'index') return 'Home';
+  const words = base.replace(/[-_]+/g, ' ').trim().toLowerCase().replace(/\bi\b/g, 'I');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+};
+
+async function discoverStatic(root) {
+  const files = await htmlFiles(root);
+  if (!files.length) return null;
+  // The folder the site is served from: the one that holds its home page, else the
+  // folder all its pages share
+  const home = files.find(f => /^index\.html?$/i.test(path.basename(f)));
+  let dir = home ? path.dirname(home) : path.dirname(files[0]);
+  if (!home) for (const f of files) while (!f.startsWith(dir + path.sep) && dir !== root) dir = path.dirname(dir);
+  const pages = files.filter(f => f.startsWith(dir + path.sep)).map(f => path.relative(dir, f).split(path.sep).join('/'));
+  // In the order the home page's links name them, the home page first
+  let order = [];
+  let name = path.basename(root);
+  if (home) {
+    const html = await readFile(home, 'utf8');
+    order = [...html.matchAll(/href="([^"#?:]+\.html?)"/gi)].map(m => m[1].replace(/^\.\//, ''));
+    const t = html.match(/<title>([^<]+)<\/title>/i);
+    if (t) name = t[1].trim();
+  }
+  const rank = p => (/^index\.html?$/i.test(p) ? -1 : order.indexOf(p) >= 0 ? order.indexOf(p) : 1000);
+  pages.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+  const screensFor = device => pages.map(p => ({
+    id: `${p.replace(/\.html?$/i, '').replace(/[^\w-]+/g, '-')}-${device}`,
+    title: pageTitle(p),
+    path: '/' + (/^index\.html?$/i.test(p) ? '' : p),
+  }));
+  return {
+    name,
+    serve: path.relative(root, dir).split(path.sep).join('/') || '.',
+    adapter: 'html',
+    flows: [
+      { title: 'Desktop', connected: false, device: DEVICES.desktop, screens: screensFor('desktop') },
+      { title: 'Phone', connected: false, device: DEVICES.phone, screens: screensFor('phone') },
+    ],
+    discovered: true,
+  };
+}
+
 export async function discover(root) {
   let pkg = {};
   try { pkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8')); } catch { pkg = {}; }
   const deps = { ...pkg.dependencies, ...pkg.devDependencies };
+  const isApp = ['react', 'react-native', 'next', 'expo', 'vite', 'react-scripts'].some(d => d in deps) || pkg.scripts?.dev || pkg.scripts?.start;
+  if (!isApp) {
+    const site = await discoverStatic(root);
+    if (site) return site;
+  }
   const scripts = pkg.scripts || {};
   const run = name => `npm run ${name}`;
 

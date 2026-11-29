@@ -132,12 +132,13 @@
   // "{amount} snow" against "4 cm snow" gives { amount: "4 cm" }
   const fill = (from, to, shown) => {
     const names = [];
-    const pattern = from.trim().split(/(\{\w+\})/).map(bit => {
+    const pattern = from.replace(/\s+/g, ' ').trim().split(/(\{\w+\})/).map(bit => {
       const m = bit.match(/^\{(\w+)\}$/);
       if (m) { names.push(m[1]); return '(.*?)'; }
       return bit.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     }).join('');
-    const found = shown.trim().match(new RegExp(`^${pattern}$`, 's'));
+    // Text in a page may wrap across lines in its file: compare it as it reads
+    const found = shown.replace(/\s+/g, ' ').trim().match(new RegExp(`^${pattern.replace(/(\\s|\s)+/g, ' ')}$`, 's'));
     if (!found) return null;
     const values = Object.fromEntries(names.map((n, i) => [n, found[i + 1]]));
     return to.replace(/\{(\w+)\}/g, (all, n) => (n in values ? values[n] : all));
@@ -406,6 +407,38 @@
     previewOrder,
     previewText,
     openTextEditor,
+    // The <style> rules that match the selection, in the page's order, counted the way
+    // the HTML adapter counts them: by selector and media condition
+    rules() {
+      if (!selected || !selected.isConnected) return [];
+      const norm = t => String(t || '').replace(/\s+/g, ' ').replace(/\s*([>+~,])\s*/g, '$1').replace(/'/g, '"').trim();
+      const out = [];
+      const seen = new Map();
+      const walk = (list, media, applies) => {
+        for (const r of list) {
+          if (r.type === 1) {
+            const key = `${media}|${norm(r.selectorText)}`;
+            const occurrence = seen.get(key) || 0;
+            seen.set(key, occurrence + 1);
+            let hit = false;
+            try { hit = applies && selected.matches(r.selectorText); } catch { hit = false; }
+            if (hit) out.push({ selector: r.selectorText, media, occurrence });
+          } else if (r.cssRules && (r.type === 4 || r.type === 12 || r.constructor.name === 'CSSLayerBlockRule' || r.constructor.name === 'CSSContainerRule')) {
+            const cond = r.conditionText || (r.media && r.media.mediaText) || '';
+            let ok = applies;
+            try { if (r.type === 4) ok = applies && window.matchMedia(cond).matches; } catch { ok = applies; }
+            walk(r.cssRules, norm(cond), ok);
+          }
+        }
+      };
+      for (const sheet of document.styleSheets) {
+        if (!sheet.ownerNode || sheet.ownerNode.tagName !== 'STYLE') continue;
+        let list;
+        try { list = sheet.cssRules; } catch { continue; }
+        walk(list, '', true);
+      }
+      return out;
+    },
     // Where the selection would go one step back or forward among its neighbours, as
     // they look now: both ways of naming the spot, since the code may allow only one
     moveSpots(forward) {
@@ -514,6 +547,20 @@
     }
     dic.status(frameId, 'ready');
   };
+
+  // A screen keeps where it was scrolled to when the canvas reloads it (a served site
+  // reloads when its files change; the canvas listens for that, once for every screen)
+  const scrollKey = `dic-scroll:${frameId}`;
+  window.addEventListener('pagehide', () => {
+    try { sessionStorage.setItem(scrollKey, String((document.scrollingElement || document.documentElement).scrollTop)); } catch { /* fine */ }
+  });
+  window.addEventListener('load', () => {
+    try {
+      const top = Number(sessionStorage.getItem(scrollKey));
+      if (top) (document.scrollingElement || document.documentElement).scrollTop = top;
+      sessionStorage.removeItem(scrollKey);
+    } catch { /* fine */ }
+  });
 
   dic.status(frameId, 'loading');
   if (document.readyState === 'complete') runSteps();
